@@ -52,17 +52,19 @@ def run() -> None:
     cable0 = _cable_0()
     cable1 = _cable_1()
 
-    k_n = 1e4
-    c_n = 200.0
-    k_b = 1e4
-    c_b = 200.0
+    k_n = 0.0
+    c_n = 0.0
+    k_b = 5.e4
+    c_b = 106.0
     is_2d = True
     delta_n = 0.0
     delta_b = 0.0
     j_b = 200.0
     j_t = 200.0
-    width = 0.065
+    width = 0.035
     l0 = 15*2.54e-2
+
+    d = 2.54e-2
 
     geometry = [(0.0, 0.0), (l0, -2.5*2.54e-2)]
 
@@ -87,7 +89,7 @@ def run() -> None:
     )
 
 
-    ns = 321
+    ns = 91
     is_uniform = False
     s = np.linspace(0.0, 1.0, ns)
     ds = np.diff(s)
@@ -104,7 +106,7 @@ def run() -> None:
     my_wind = ConstantWind(speed=10.0)
 
     force_callback = AeroForceBundle(
-    diameter=0.0254, 
+    diameter=d, 
     wind=my_wind,         
     aero_model="price",     
     air_density=1.204)
@@ -113,36 +115,41 @@ def run() -> None:
 
 
 
-    params_relax = simulation.Parameters(
-        ns=ns, t0=0.0, tf=20.0, 
-        dt=0.01, dr=1.0,  
-        los=s_adapted.tolist(), 
-        pp=False
-    )
-    
-    res_relax= bundle.solve(spacer_data, ds, ns, params_relax, 
-        force=(force_callback,), zt=2.0, initial_conditions=None
-    )
-
-    un_eq = [res_relax.data[f"un_{i}"].values[-1, :] for i in range(2)]
-    ub_eq = [res_relax.data[f"ub_{i}"].values[-1, :] for i in range(2)]
-    ic_eq = InitialConditions(un=un_eq, ub=ub_eq)
-
-
-
-
     params_wio = simulation.Parameters(
-        ns=ns, t0=20.0, tf=300.0, 
+        ns=ns, t0=20.0, tf=200.0, 
         dt=0.002, 
         dr=0.02, 
         los=s_adapted[1:-1].tolist(), 
         pp=True
     )
 
-    res = bundle.solve(spacer_data, ds, ns, params_wio, 
-        force=(force_callback,), zt=0.0, initial_conditions=ic_eq)
+    params_relax = simulation.Parameters(
+        ns=ns, t0=0.0, tf=20.0,
+        dt=0.01, dr=1.0,
+        los=s_adapted.tolist(),
+        pp=True,
+    )
+    res_relax = bundle.solve(
+        spacer_data, ds, ns, params_relax,
+        force=(force_callback,), zt=2.0, initial_conditions=None,
+    )
 
+    un_eq = [res_relax.data[f"un_{i}"].values[-1, :] for i in range(2)]
+    ub_eq = [res_relax.data[f"ub_{i}"].values[-1, :] for i in range(2)]
 
+    mode2 = np.sin(2.0 * np.pi * s_adapted)
+    mode2[0] = mode2[-1] = 0.0
+    ic_eq = InitialConditions(
+        un=un_eq,
+        ub=ub_eq,
+        vb=[0.05 * mode2, 0.05 * mode2],    # balancement d'ensemble (en phase)
+        vn=[-0.02 * mode2, 0.02 * mode2],   # roulis du faisceau (en opposition)
+    )
+
+    res = bundle.solve(
+        spacer_data, ds, ns, params_wio,
+        force=(force_callback,), zt=0.0, initial_conditions=ic_eq,
+    )
 
     t_axis = np.asarray(res.lot())
 
