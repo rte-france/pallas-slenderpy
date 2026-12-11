@@ -148,7 +148,8 @@ def solve(
     n : int
         Number of nodes.
     model : BendingModel, optional
-        ``CONSTANT`` or ``VARYING``; accepts the enum member or its string value.
+        ``CONSTANT``, ``VARYING`` or ``BILINEAR``; accepts the enum member or its
+        string value.
         Default ``CONSTANT``.
     ei : float or None, optional
         Constant model only: overrides the bending stiffness. When ``None``

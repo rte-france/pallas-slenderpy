@@ -271,6 +271,7 @@ def test_bending_model_is_reexported():
         (BendingModel.CONSTANT, 2155.07),
         (BendingModel.CONSTANT, 28.28),
         ("varying", None),
+        ("bilinear", None),
     ],
 )
 def test_fine_grid_converges(model, ei):

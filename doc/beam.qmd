@@ -40,9 +40,11 @@ must be set. Two choices are made independently, by arguments:
 
 * the bending law ([](`~slenderpy.beam.bending`)): ``model="constant"``
   for a constant bending stiffness $EI$ (``conductor.ei_max`` by default,
-  or the ``ei`` argument), or ``model="varying"`` for a stiffness that falls
+  or the ``ei`` argument), ``model="varying"`` for a stiffness that falls
   from $EI_{max}$ to $EI_{min}$ with hysteresis, after the Bouc-Wen
-  model, with $\chi_0$ = ``conductor.beta_flexion * span.tension``;
+  model, with $\chi_0$ = ``conductor.beta_flexion * span.tension``, or
+  ``model="bilinear"`` for its bilinear limit, stiff ($EI_{max}$) within
+  $\chi_0$ of the last reversal and soft ($EI_{min}$) beyond;
 * the curvature ([](`~slenderpy.beam.curvature`)):
   ``approx_curvature=True`` for $\chi_{approx}$, ``False`` for
   $\chi_{exact}$.
@@ -602,6 +604,57 @@ other cases (about 0.45 ms per step). The varying-model times spread by up to
 25 % from one series of runs to the next, the overhead staying about 55 $\mu$s
 per step.
 
+
+## Jumper
+
+A jumper is a short piece of conductor that connects, at a dead-end tower, the
+conductor of the left span to the conductor of the right span.
+[](`~slenderpy.beam.jumper`) models it as a third beam $b$, attached to the
+two spans $l$ and $r$, the three being solved as one system:
+
+* abscissas: the tower is at $x = 0$, span $l$ on $[-L_l, 0]$ and span $r$ on
+  $[0, L_r]$; the jumper is centred at ``cable_center_offset``, its ends at
+  $x_c$ = ``cable_center_offset`` $- L_b/2$ on $l$ and $x_d$ =
+  ``cable_center_offset`` $+ L_b/2$ on $r$;
+* kinematic coupling: the value and the centred slope of each end of $b$ equal
+  those of $l$ or $r$ linearly interpolated at the attachment point; they
+  replace the boundary rows of $b$, which is thus clamped on the spans;
+* force coupling: the shear of $b$ at each support is applied to $l$ or $r$ at
+  the two nodes around the attachment point. The end moment of $b$ is not
+  transferred.
+
+[](`~slenderpy.beam.jumper.solve_static_coupled`) and
+[](`~slenderpy.beam.jumper.solve_dynamic_coupled`) follow
+[](`~slenderpy.beam.static.shape.solve`) and
+[](`~slenderpy.beam.dynamic.solve_dynamic`) step by step, with the same
+Newton iterations and time scheme. Every input given per beam is a dict keyed
+by ``"l"``, ``"r"`` and ``"b"``: spans, loads, bending models, the constant
+stiffness ``ei``, the initial state, and the number of nodes and positions of
+interest of [](`~slenderpy.beam.jumper.ParametersCoupled`). The static solver
+returns one displacement per beam, the dynamic one one
+[](`~slenderpy.simulation.Results`) per beam, whose final state restarts a
+run:
+
+```python
+state = {k: getattr(res, k).state for k in ("l", "r", "b")}
+res = solve_dynamic_coupled(
+    conductor, spans, parameters, models, forces, approx_curvature,
+    {k: state[k]["z"] for k in state},
+    {k: state[k]["vz"] for k in state},
+    cable_center_offset=offset,
+    initial_bending_moment={k: state[k]["moment"] for k in state},
+)
+```
+
+The coupled dynamic solver has no damping term. With ``energy=True`` each beam
+gets the energy balance of [Energy balance](#energy-balance), plus
+``coupling_work``, the work of the shear transferred by the jumper (zero on
+$b$), which closes per beam. Summed over the beams, the ``coupling_work`` of
+$l$ and $r$ and the ``boundary_work`` of $b$ do not cancel: their difference
+is the work of the end moments of $b$, which are not transferred.
+
+The example page [beam jumper](examples/beam_jumper.qmd) shows the solvers at
+work.
 
 ## Boundary Conditions
 

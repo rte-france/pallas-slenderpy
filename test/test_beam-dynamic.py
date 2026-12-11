@@ -40,6 +40,8 @@ CASES = [
     (BendingModel.CONSTANT, False),
     (BendingModel.VARYING, True),
     (BendingModel.VARYING, False),
+    (BendingModel.BILINEAR, True),
+    (BendingModel.BILINEAR, False),
 ]
 
 

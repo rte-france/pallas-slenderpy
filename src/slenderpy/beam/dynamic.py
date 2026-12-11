@@ -201,7 +201,8 @@ def solve_dynamic(
         (4) exactly unless its position falls on a node. ``los`` may hold the
         supports 0 and 1, which are nodes.
     model : BendingModel, optional
-        ``CONSTANT`` or ``VARYING``; accepts the enum member or its string value.
+        ``CONSTANT``, ``VARYING`` or ``BILINEAR``; accepts the enum member or its
+        string value.
         Default ``CONSTANT``.
     ei : float or None, optional
         Constant model only: overrides the constant bending stiffness. When

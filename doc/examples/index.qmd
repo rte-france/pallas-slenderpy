@@ -11,6 +11,8 @@ Beam:
   with the three bending laws, and the bending boundary layer at the clamps.
 - [Free vibration](beam_dynamic.qmd): a clamped span released from 1.5 times
   its static shape; the Bouc-Wen hysteresis damps it.
+- [Jumper](beam_jumper.qmd): two spans joined by a jumper at a dead-end
+  tower, at rest then excited near the tower.
 
 Cable:
 

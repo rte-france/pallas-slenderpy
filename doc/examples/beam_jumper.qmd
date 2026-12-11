@@ -1,0 +1,16 @@
+---
+title: "Beam jumper"
+---
+
+Two spans joined by a jumper at a dead-end tower, at rest then excited.
+
+The jumper hangs on the two spans a few metres from the tower: its ends follow
+the spans, in value and slope, and its weight loads them. Starting from the
+static equilibrium, a point excitation on the left span near the tower sets
+the jumper in motion.
+
+Source: `examples/beam_jumper.py`.
+
+```{python}
+{{< include ../../examples/beam_jumper.py >}}
+```
