@@ -181,6 +181,34 @@ class Gravity(Force):
         return np.zeros_like(x), np.full_like(x, -_GRAVITY * self.mass)
 
 
+def gravity_factor(force) -> float:
+    """How many times a force applies the conductor weight.
+
+    1 for a [](`~slenderpy.force.core.Gravity`), the sum over the terms of a
+    sum, the vertical factor times the factor of the scaled force for a
+    scaled one, 0 for any other force or a plain function. The solvers apply
+    the weight of their point masses with this factor, so that they weigh
+    whenever the conductor does.
+
+    Parameters
+    ----------
+    force : callable or None
+        A force of this module, a plain function or None.
+
+    Returns
+    -------
+    float
+        The factor; 0 when the force holds no ``Gravity``.
+    """
+    if isinstance(force, Gravity):
+        return 1.0
+    if isinstance(force, ForceSum):
+        return sum(gravity_factor(term) for term in force.terms)
+    if isinstance(force, Scaled):
+        return force.factor_z * gravity_factor(force.force)
+    return 0.0
+
+
 @dataclass(frozen=True)
 class PointExcitation(Force):
     """Sinusoidal vertical force applied at one node.

@@ -9,12 +9,17 @@ few are model-specific and default to ``None``:
       the choice between a constant-``EI`` and a Bouc-Wen sub-model is made by
       the solvers, not by the data.
     - ``boundary_conditions`` is used by the beam model only.
+
+``PointMasses`` describes masses attached along a span; the dynamic solvers
+take it as their ``point_masses`` argument.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+
+import numpy as np
 
 from slenderpy.boundary_condition import BoundaryCondition
 
@@ -108,3 +113,81 @@ class Span:
         _check_positive("tension", self.tension)
         if not math.isfinite(self.sld):
             raise ValueError(f"sld must be finite, got {self.sld}")
+
+
+@dataclass(frozen=True)
+class PointMasses:
+    """Masses attached at points of a span, e.g. dampers or markers.
+
+    They add to the inertia of the conductor and, when the conductor weight
+    is taken into account, to its weight. Each mass is spread on the two
+    nodes around its position, in proportion to the distance, then divided
+    by the half-cell length of the node to give a mass per unit length (see
+    ``lineic``).
+
+    Attributes
+    ----------
+    positions
+        Horizontal distance of each mass from support 1 (m), at most the span
+        length; checked by ``lineic``, since the span is not known here.
+    masses
+        The masses (kg), in the order of ``positions``.
+    """
+
+    positions: tuple[float, ...]
+    masses: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        positions = tuple(float(p) for p in self.positions)
+        masses = tuple(float(m) for m in self.masses)
+        if len(positions) != len(masses):
+            raise ValueError(
+                f"{len(positions)} positions for {len(masses)} masses: "
+                "one position per mass is needed"
+            )
+        for position, mass in zip(positions, masses):
+            # written so that nan fails too
+            if not 0.0 <= position < math.inf:
+                raise ValueError(f"position must be finite and >= 0, got {position}")
+            if not 0.0 <= mass < math.inf:
+                raise ValueError(f"mass must be finite and >= 0, got {mass}")
+        object.__setattr__(self, "positions", positions)
+        object.__setattr__(self, "masses", masses)
+
+    def lineic(self, x: np.ndarray, s: np.ndarray | None = None) -> np.ndarray:
+        """Mass per unit length of the point masses at the nodes (kg/m).
+
+        Parameters
+        ----------
+        x : np.ndarray
+            Horizontal distance of the nodes from support 1 (m), increasing,
+            the last node being support 2.
+        s : np.ndarray, optional
+            Coordinate in which the mass per unit length is measured, e.g.
+            the arc length for a cable. Default ``x``.
+
+        Returns
+        -------
+        np.ndarray
+            ``lineic[i] * w[i]`` is the mass carried by node ``i``, ``w`` being
+            the half-cell ``(s[i+1] - s[i-1]) / 2`` (half of it at the ends).
+            The sum over the nodes of ``lineic * w`` is the total mass.
+        """
+        x = np.asarray(x, dtype=float)
+        s = x if s is None else np.asarray(s, dtype=float)
+        carried = np.zeros_like(x)
+        for position, mass in zip(self.positions, self.masses):
+            # relative margin for the round-off of the last node position
+            if position > x[-1] * (1.0 + 1.0e-12):
+                raise ValueError(
+                    f"position ({position}) is past the span end ({x[-1]})"
+                )
+            low = min(int(np.searchsorted(x, position, side="right")) - 1, x.size - 2)
+            share = (position - x[low]) / (x[low + 1] - x[low])
+            carried[low] += (1.0 - share) * mass
+            carried[low + 1] += share * mass
+        cell = np.empty_like(s)
+        cell[1:-1] = 0.5 * (s[2:] - s[:-2])
+        cell[0] = 0.5 * (s[1] - s[0])
+        cell[-1] = 0.5 * (s[-1] - s[-2])
+        return carried / cell

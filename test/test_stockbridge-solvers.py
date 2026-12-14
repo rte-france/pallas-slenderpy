@@ -13,7 +13,7 @@ from slenderpy.beam.static.frequency import (
     natural_frequency,
 )
 from slenderpy.boundary_condition import BoundaryCondition, clamped, hinged
-from slenderpy.components import Conductor, Span
+from slenderpy.components import Conductor, PointMasses, Span
 from slenderpy.force.air import Air
 from slenderpy.force.core import Gravity, PointExcitation
 from slenderpy.stockbridge import (
@@ -778,9 +778,9 @@ def test_coupling_converging_in_time(sb, model, approx):
 
     Runs at ``dt``, ``dt/4`` and ``dt/16`` of the forced fifth mode of the
     short span, the finest as the reference, as ``test_converging_in_time``
-    of the beam solver. The clamp force is lagged by one step, so the coupled
-    solve is first order: a 4x refinement cuts the error of the position and
-    of the clamp force about 5 times (measured), of eta about 2.8 times.
+    of the beam solver. Measured, a 4x refinement cuts the error of the
+    position about 9 times, of the velocity and of the clamp force about 5
+    times, of eta about 2.5 times.
     """
     f = _short_frequency()
     solutions, dampers = {}, {}
@@ -831,3 +831,171 @@ def test_coupling_damper_outside_the_span_raises(sb, position):
         solve_dynamic_with_sb(
             {"sb1": _sb_entry(sb, position)}, CONDUCTOR, _SHORT_SPAN, parameters
         )
+
+
+# --- light span: the dampers weigh as much as the cable -----------------------
+
+# a jumper: the damper (2.2 kg rigid) is a third of the 7.7 kg of cable
+_JUMPER = Span(length=4.9016908, tension=80.0, boundary_conditions=clamped())
+_JUMPER_DAMPER = 1.0
+
+
+def _rigid_mass(sb):
+    return sb.clamp.mass + sb.mass_right.mass + sb.mass_left.mass
+
+
+def _ei(model):
+    return CONDUCTOR.ei_min if model == BendingModel.CONSTANT else None
+
+
+def _jumper_static(sb, model, approx, ns=101):
+    """Static shape of the jumper under its weight and the damper's."""
+    x = np.linspace(0.0, _JUMPER.length, ns)
+    weight = PointMasses((_JUMPER_DAMPER,), (_rigid_mass(sb),)).lineic(x)
+    load = Gravity(CONDUCTOR.mass)(x, 0.0, 0.0, 0.0, 0.0, 0.0)[1] - 9.81 * weight
+    return shape.solve(
+        CONDUCTOR,
+        _JUMPER,
+        load,
+        ns,
+        model=model,
+        ei=_ei(model),
+        approx_curvature=approx,
+    )
+
+
+def _jumper_run(sb, dt, model, approx, tf=0.1, ns=101, **kwargs):
+    """Free motion of the jumper with a damper at 1 m, by default from 1.02
+    times its static shape."""
+    parameters = simulation.Parameters(ns=ns, tf=tf, dt=dt, dr=0.02, los=ns)
+    kwargs.setdefault("initial_position", 1.02 * _jumper_static(sb, model, approx, ns))
+    return solve_dynamic_with_sb(
+        {"sb1": _sb_entry(sb, _JUMPER_DAMPER)},
+        CONDUCTOR,
+        _JUMPER,
+        parameters,
+        model=model,
+        approx_curvature=approx,
+        ei=_ei(model),
+        force=Gravity(CONDUCTOR.mass),
+        **kwargs,
+    )
+
+
+def test_coupling_stable_on_a_light_span(sb):
+    """The clamp force is solved with the cable, so small steps stay stable.
+
+    Lagging it by one step, as before, made an added-mass instability that
+    grew faster at smaller steps: it blew up at 1e-4 s on this span.
+    """
+    peaks = {}
+    for dt in (2e-3, 1e-4):
+        res, _ = _jumper_run(sb, dt, BendingModel.CONSTANT, True)
+        z = res["z"].values
+        assert np.all(np.isfinite(z)), dt
+        peaks[dt] = np.abs(z).max()
+    assert peaks[1e-4] == pytest.approx(peaks[2e-3], rel=1e-3)
+
+
+@pytest.mark.parametrize("model, approx", CASES)
+def test_coupling_converging_in_time_on_a_light_span(sb, model, approx):
+    """Runs at 5e-4, 1.25e-4 and 3.125e-5 s, the finest as the reference.
+
+    Measured, a 4x refinement cuts the errors 2.2 to 5 times; the exact
+    curvature is the least converged, its Newton tolerance included.
+    """
+    solutions, dampers = {}, {}
+    for refinement in (1, 4, 16):
+        solutions[refinement], dampers[refinement] = _jumper_run(
+            sb, 5e-4 / refinement, model, approx
+        )
+
+    def gap(first, second):
+        return float(np.sqrt(np.mean((first - second) ** 2)))
+
+    fields = ("z", "vz", "eta") if model == BendingModel.VARYING else ("z", "vz")
+    for field in fields:
+        reference = solutions[16][field].values
+        coarse = gap(solutions[1][field].values, reference)
+        fine = gap(solutions[4][field].values, reference)
+        assert coarse / fine > 2.0, (field, coarse / fine)
+
+    clamp = {r: dampers[r]["sb1"].general["force_clamp"].values for r in dampers}
+    coarse = gap(clamp[1], clamp[16])
+    fine = gap(clamp[4], clamp[16])
+    assert coarse / fine > 2.0, ("force_clamp", coarse / fine)
+
+
+@pytest.mark.parametrize("model, approx", CASES)
+def test_coupling_damper_weight_is_carried_at_rest(sb, model, approx):
+    """Started on the static shape under its weight, the damper stays at rest.
+
+    The weight of the rigid parts loads the cable through the Gravity of the
+    force, as a point mass of the same mass does in solve_dynamic; the clamp
+    force is then null. The static shape of the varying model with the
+    approximate curvature is a fixed point to about 3e-8 only, with or
+    without damper; the damper, flexible, answers that drift, which the
+    point mass cannot: the two differ by about 6e-9 then, 3e-13 at most
+    otherwise.
+    """
+    static = _jumper_static(sb, model, approx)
+    res, dampers = _jumper_run(sb, 2e-3, model, approx, initial_position=static)
+    plain = solve_dynamic(
+        CONDUCTOR,
+        _JUMPER,
+        simulation.Parameters(ns=101, tf=0.1, dt=2e-3, dr=0.02, los=101),
+        model=model,
+        approx_curvature=approx,
+        ei=_ei(model),
+        force=Gravity(CONDUCTOR.mass),
+        initial_position=static,
+        point_masses=PointMasses((_JUMPER_DAMPER,), (_rigid_mass(sb),)),
+    )
+    z = res["z"].values
+    scale = np.abs(z[0]).max()
+    assert np.abs(z - z[0]).max() < 1e-7 * scale
+    assert np.abs(z - plain["z"].values).max() < 3e-8 * scale
+    clamp = dampers["sb1"].general["force_clamp"].values
+    assert np.abs(clamp).max() < 1e-6 * _rigid_mass(sb) * 9.81
+
+
+@pytest.mark.parametrize("approx_curvature", [True, False])
+def test_coupling_point_masses_without_damper_match_solve_dynamic(approx_curvature):
+    span = _JUMPER
+    ns = 101
+    parameters = simulation.Parameters(ns=ns, t0=0.0, tf=0.1, dt=0.002, dr=0.01)
+    masses = PointMasses((1.3, 3.0), (2.0, 0.5))
+    common = dict(
+        model=BendingModel.VARYING,
+        force=Gravity(CONDUCTOR.mass),
+        approx_curvature=approx_curvature,
+        point_masses=masses,
+        energy=True,
+    )
+    plain = solve_dynamic(CONDUCTOR, span, parameters, **common)
+    coupled, _ = solve_dynamic_with_sb({}, CONDUCTOR, span, parameters, **common)
+    for name in ("z", "vz") + ENERGY:
+        scale = np.abs(plain[name].values).max()
+        np.testing.assert_allclose(
+            coupled[name].values,
+            plain[name].values,
+            rtol=0.0,
+            atol=1e-12 * scale,
+            err_msg=name,
+        )
+
+
+@pytest.mark.parametrize("model, approx", CASES)
+def test_coupling_energy_balance_closes_with_point_masses(sb, model, approx):
+    res, _ = _forced_with_sb(
+        {"sb1": _sb_entry(sb, 4.0)},
+        model=model,
+        approx_curvature=approx,
+        zeta=0.01,
+        tol=1e-10,
+        energy=True,
+        point_masses=PointMasses((0.4, 21.3), (1.0, 3.0)),
+        periods=3.0,
+    )
+    balance = _cable_balance(res)
+    assert np.abs(balance - balance[0]).max() <= 1e-8 * _cable_scale(res)

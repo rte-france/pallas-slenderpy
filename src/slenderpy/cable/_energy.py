@@ -49,6 +49,9 @@ class EnergyBalance:
         v_old + ...``; zero or negative.
     scale : float
         Energy scale ``mass * g * L**2`` (J).
+    mu : float or np.ndarray, optional
+        Mass per unit arc length over the conductor mass, on the interior
+        nodes; above 1 where point masses are attached. Default 1.
     """
 
     def __init__(
@@ -58,12 +61,14 @@ class EnergyBalance:
         vl2: float,
         damping: float,
         scale: float,
+        mu: float | np.ndarray = 1.0,
     ) -> None:
         self.geom = geom
         self.vt2 = vt2
         self.vl2 = vl2
         self.damping = damping
         self.scale = scale
+        self.mu = mu
         # the grid of the solver's operators, uniform in arc fraction
         self.h = 1.0 / (len(geom.s) - 1)
         self.works = dict.fromkeys(NAMES[3:], 0.0)
@@ -117,7 +122,7 @@ class EnergyBalance:
         slope = (np.diff(un) / h) ** 2 + (np.diff(ub) / h) ** 2
         strain = _strain(un, ub, self.geom, self.vt2)
         energies = [
-            0.5 * h * np.sum(vn[1:-1] ** 2 + vb[1:-1] ** 2),
+            0.5 * h * np.sum(self.mu * (vn[1:-1] ** 2 + vb[1:-1] ** 2)),
             0.5 * self.vt2 * h * np.sum(slope),
             0.5 * self.vl2 * strain**2,
         ]

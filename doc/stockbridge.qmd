@@ -35,21 +35,39 @@ Solvers, all re-exported by `slenderpy.stockbridge`:
 
 The coupling of
 [](`~slenderpy.stockbridge.coupling.beam_coupling.solve_dynamic_with_sb`) is
-explicit: the clamp force of each damper is applied to the beam at the next
-step. Only the vertical motion is coupled: the clamp rotation is set to zero
-and the clamp moment is not applied to the beam. Each damper is attached to
-the node nearest its position, which must lie strictly inside the span.
+implicit. Each damper is spread on the two nodes around its position, as a
+[](`~slenderpy.components.PointMasses`), which must lie strictly inside the
+span, and reads the clamp acceleration on the same nodes. Over one step, the
+damper equations are linear in the clamp acceleration at the end of the step
+(their nonlinearity is taken at the start of the step), so its clamp force
+is affine in it, $F = c_0 + c_1 a$: the damper is solved for two
+accelerations, and the term $c_1 a$ goes to the left-hand side of the beam
+step. The beam and the dampers are then solved together with no lag, by a
+low-rank update of the factorized beam matrix (one rank per damper), or in
+the Newton iterations of the nonlinear models. Only the vertical motion is
+coupled: the clamp rotation is set to zero and the clamp moment is not
+applied to the beam.
 
-The lag makes the coupled solve first order in time: on a 40 m span under
-39 kN, forced on its fifth mode (about 10 Hz) with a 2.2 kg damper, a 4 times
-smaller step cuts the error of the position and of the clamp force about 5
-times. The lag also limits the stability: the inertia of the dampers is
-lagged with their force, and the solve diverges, whatever the time step, when
-the dampers weigh a sizeable part of the span. The same damper is stable on
-the 40 m span (63 kg) and diverges on a 4.9 m span (7.7 kg), under 80 N as
-under 39 kN. For such spans, the masses of the dampers can be given without
-their dynamics to [](`~slenderpy.beam.dynamic.solve_dynamic`) as
-``added_mass`` (see [the beam page](beam.qmd)), which treats them implicitly.
+When ``force`` holds a [](`~slenderpy.force.core.Gravity`), the weight of
+the rigid parts of each damper (clamp and both masses) loads the beam with
+the same factor, as for point masses. Started on the static shape under that
+weight, a damper stays at rest. Other masses, e.g. spacers, can be given as
+``point_masses``, as for [](`~slenderpy.beam.dynamic.solve_dynamic`).
+
+A previous version applied the clamp force at the next step. On spans where
+the dampers weigh a sizeable part of the span, this lag made an added-mass
+instability, growing faster at smaller steps: the same 2.2 kg damper, stable
+on a 40 m span (63 kg), diverged on a 4.9 m span (7.7 kg). The scheme
+parameters only moved the threshold: with ``rho_inf = 0`` it was stable at
+5e-4 s and diverged at 1e-4 s. The implicit coupling is stable on both spans
+at all the steps tried, from 2e-3 s to 2.5e-5 s on the short one.
+
+On the 40 m span under 39 kN, forced on its fifth mode (about 10 Hz), a 4
+times smaller step cuts the error of the position about 9 times, of the
+velocity and of the clamp force about 5 times, and of $\eta$ about 2.5 times.
+On the 4.9 m span under 80 N, free from 1.02 times its static shape, from a
+5e-4 s step, it cuts the errors 2.2 to 5 times, the exact curvature being the
+least converged.
 
 With ``energy=True``, the results hold the energy balance of the beam, as for
 [](`~slenderpy.beam.dynamic.solve_dynamic`) (see [the beam page](beam.qmd)),

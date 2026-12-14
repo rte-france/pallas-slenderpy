@@ -4,12 +4,14 @@ import warnings
 
 import numpy as np
 import pytest
+from scipy.linalg import eigh
 from scipy.optimize import brentq
 
 from slenderpy._constant import _GRAVITY
 from slenderpy.cable import _model, dynamic
 from slenderpy.cable.static import catenary
-from slenderpy.components import Conductor, Span
+from slenderpy.cable.static import shape as static_shape
+from slenderpy.components import Conductor, PointMasses, Span
 from slenderpy.force.air import Air
 from slenderpy.force.core import Gravity, PointExcitation
 from slenderpy.force.wind import ConstantWind, WindDrag
@@ -833,3 +835,104 @@ def test_implicit_state_allows_a_restart():
         rtol=1e-9,
         atol=1e-9,
     )
+
+
+# --- point masses ----------------------------------------------------------
+
+
+def _point_weight(geom, masses):
+    """Weight per unit arc length of point masses on the cable nodes (N/m)."""
+    return -_GRAVITY * masses.lineic(geom.x, geom.s * geom.length)
+
+
+def test_null_point_masses_change_nothing():
+    masses = PointMasses((100.0, 300.0), (0.0, 0.0))
+    plain = _line_run(periods=1, energy=False)
+    null = _line_run(periods=1, energy=False, point_masses=masses)
+    for name in ("x", "y", "z", "dtension"):
+        assert np.array_equal(null[name].values, plain[name].values), name
+
+
+def test_default_start_is_the_static_shape_under_the_point_weights():
+    ns = 101
+    masses = PointMasses((150.0,), (40.0,))
+    geom = dynamic._geometry(_conductor(), LINE, ns)
+    expected = static_shape.solve(
+        _conductor(), LINE, 0.0, _point_weight(geom, masses), ns
+    )
+    parameters = Parameters(
+        ns=ns, tf=0.1, dt=0.01, dr=0.01, los=(geom.x / LINE.length).tolist()
+    )
+    res = dynamic.solve(_conductor(), LINE, parameters, point_masses=masses)
+    np.testing.assert_allclose(res["z"].values[0], expected[2], atol=1e-9)
+    # the weight sags the cable at the mass
+    catenary_z = geom.equilibrium()[2]
+    node = int(np.argmin(np.abs(geom.x - 150.0)))
+    assert expected[2][node] < catenary_z[node] - 0.1
+
+
+def test_point_mass_out_of_plane_frequency_of_a_taut_string():
+    """Out of plane, the cable is a taut string: with a point mass ``M`` at
+    mid-span, ``tan(k*L/2) = 2*m / (M*k)``, ``L`` the cable length.
+
+    The weight of the mass stretches the cable: the string tension is
+    ``T + EA * e``, ``e`` the uniform strain of the static shape, about 11 %
+    more here. The ratio to the frequency without mass is compared, which
+    takes out the sag of the model; 60 kg alone lowers it by about 8 %. The
+    start is the first discrete mode, since the exact mode shape, with its
+    kink on one node, also excites the higher ones. Each run lasts whole
+    periods of its expected frequency: ``_period`` removes the mean of the
+    signal, which is biased over a window of the wrong length.
+    """
+    ns, point_mass = 101, 60.0
+    masses = PointMasses((0.5 * LINE.length,), (point_mass,))
+    geom = dynamic._geometry(_conductor(), LINE, ns)
+    length = geom.length
+    u = brentq(
+        lambda u: np.tan(u) - MASS * length / (point_mass * u), 1e-6, 0.5 * np.pi - 1e-6
+    )
+    sagged = static_shape.solve(
+        _conductor(), LINE, 0.0, _point_weight(geom, masses), ns
+    )
+    un, ub, _, _ = _model._to_local(sagged, None, geom)
+    vt2 = LINE.tension / (MASS * _GRAVITY * length)
+    first, second = _model._operators(ns)
+    strain = _model._stretching(un / length, ub / length, first, geom, vt2)[2]
+    stretch = 1.0 + AXS * strain / LINE.tension
+    assert 1.05 < stretch < 1.2
+    assert 2.0 * u / np.pi < 0.96
+    expected = 2.0 * u / np.pi * np.sqrt(stretch)
+
+    string_period = 2.0 * length / np.sqrt(LINE.tension / MASS)
+    measured = {}
+    for case, point_masses, static, period in (
+        ("plain", None, geom.equilibrium(), string_period),
+        ("mass", masses, sagged, string_period / expected),
+    ):
+        parameters = Parameters(
+            ns=ns, tf=4.0 * period, dt=period / 400, dr=period / 400, los=[0.5]
+        )
+        mu = np.ones(ns - 2)
+        if point_masses is not None:
+            mu += point_masses.lineic(geom.x, geom.s * length)[1:-1] / MASS
+        mode = np.zeros(ns)
+        mode[1:-1] = eigh(-second.toarray(), np.diag(mu))[1][:, 0]
+        mode /= mode[ns // 2]
+        res = dynamic.solve(
+            _conductor(),
+            LINE,
+            parameters,
+            initial_position=static + 0.05 * mode * geom.eb,
+            point_masses=point_masses,
+        )
+        measured[case] = 1.0 / _period(np.array(res.lot()), res["y"].values[:, 0])
+
+    assert measured["mass"] / measured["plain"] == pytest.approx(expected, rel=2e-4)
+
+
+def test_point_masses_keep_the_energy_balance():
+    """The masses enter the kinetic energy and their weight the external work."""
+    masses = PointMasses((4.4, 150.0, 301.3), (3.0, 40.0, 10.0))
+    res = _line_run(periods=2, implicit_strain=True, point_masses=masses)
+    assert _cable_drift(res) <= 1e-8
+    assert res["external_work"].values[-1] != 0.0

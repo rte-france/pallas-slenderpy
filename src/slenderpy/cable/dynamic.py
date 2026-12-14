@@ -41,7 +41,7 @@ from slenderpy.cable._model import (
     _to_local,
 )
 from slenderpy.cable.static import shape
-from slenderpy.components import Conductor, Span
+from slenderpy.components import Conductor, PointMasses, Span
 from slenderpy.force.core import ForceSum, Gravity, Scaled
 
 # an end further than this (relative to the span) from its support is an error
@@ -107,6 +107,7 @@ def solve(
     zeta: float = 0.0,
     initial_position: np.ndarray | None = None,
     initial_velocity: np.ndarray | None = None,
+    point_masses: PointMasses | None = None,
     implicit_strain: bool = False,
     tol: float = 1.0e-10,
     max_iter: int = 64,
@@ -172,6 +173,15 @@ def solve(
         model derives it from the stretching condition.
     initial_velocity : numpy.ndarray, optional
         Global ``(3, ns)`` velocity of the nodes at ``t0``. Default at rest.
+    point_masses : PointMasses, optional
+        Masses attached to the cable, see
+        [](`~slenderpy.components.PointMasses`), at horizontal positions. They
+        add to the mass per unit arc length of the nodes around them, in the
+        inertia only, not in the damping, and their weight is always applied,
+        as the cable weight is part of the model. The model stays written
+        around the catenary of the bare cable and its uniform static tension:
+        the point weights are a load on top of it, which holds for masses
+        small against the weight of the span. Default None, no point mass.
     implicit_strain : bool, optional
         If True, the strain of the equations is the mean of its values at the
         start and at the end of the step, computed with half-node slopes,
@@ -248,13 +258,23 @@ def solve(
         def force(x, t, y, z, vy, vz):
             return 0.0, 0.0
 
+    # point masses: mass ratio mu = local / conductor mass per unit arc
+    # length on the interior nodes, and their weight, per unit arc length
+    mu = np.ones(ns - 2)
+    point_weight = 0.0
+    if point_masses is not None:
+        # per unit arc length: geom.s is the arc fraction
+        point_lineic = point_masses.lineic(geom.x, geom.s * geom.length)
+        mu = 1.0 + point_lineic[1:-1] / conductor.mass
+        point_weight = -_GRAVITY * point_lineic
+
     if initial_position is None:
         # static shape under the force at t0, evaluated at rest; both solvers
         # take the load on top of the weight
         rest = geom.equilibrium()
         zeros = np.zeros(ns)
         fy0, fz0 = force(geom.x, parameters.t0, rest[1], rest[2], zeros, zeros)
-        initial_position = shape.solve(conductor, span, fy0, fz0, ns)
+        initial_position = shape.solve(conductor, span, fy0, fz0 + point_weight, ns)
         if not np.all(np.isfinite(initial_position)):
             raise ValueError(
                 "no static shape under the force at t0 (non-finite load, or "
@@ -295,7 +315,7 @@ def solve(
     def local_force(time, position, velocity):
         """Force at the nodes, projected on (en, eb), over the weight."""
         fy, fz = force(geom.x, time, position[1], position[2], velocity[1], velocity[2])
-        fn, fb = _project(fy, fz, geom)
+        fn, fb = _project(fy, fz + point_weight, geom)
         return fn / weight, fb / weight
 
     lov = ["x", "y", "z", "dtension"]
@@ -304,7 +324,7 @@ def solve(
     if energy:
         lov += list(_energy.NAMES)
         lov_dims += [1] * len(_energy.NAMES)
-        balance = _energy.EnergyBalance(geom, vt2, vl2, damping, weight * length**2)
+        balance = _energy.EnergyBalance(geom, vt2, vl2, damping, weight * length**2, mu)
         balance.start()
     res = simulation.Results(
         lot=parameters.time_vector_output().tolist(),
@@ -353,8 +373,8 @@ def solve(
             d2n = second @ (0.5 * (un[1:-1] + full_n[1:-1]))
             d2b = second @ (0.5 * (ub[1:-1] + full_b[1:-1]))
             terms = (
-                (1.0 - damping) * v,
-                (1.0 + damping) * np.column_stack((vn[1:-1], vb[1:-1])),
+                (mu - damping)[:, None] * v,
+                (mu + damping)[:, None] * np.column_stack((vn[1:-1], vb[1:-1])),
                 dt * wave * np.column_stack((d2n, d2b)),
                 dt * vl2 * e_mean / vt2,
                 dt * np.column_stack((fn[1:-1], fb[1:-1])),
@@ -368,7 +388,7 @@ def solve(
             tol * fdu.residual_scale(terms),
             fdu.round_off_floor(
                 [
-                    (1.0 - damping, v),
+                    (np.max(mu) - damping, v),
                     (dt * wave * second_norm, full_n),
                     (dt * wave * second_norm, full_b),
                 ]
@@ -389,7 +409,7 @@ def solve(
             )
             *_, sol, info = lapack.dgtsv(
                 tau * lower,
-                1.0 - damping + tau * diagonal,
+                mu - damping + tau * diagonal,
                 tau * upper,
                 np.column_stack((-r, g)),
             )
@@ -432,12 +452,12 @@ def solve(
         scaled.data[:] = (dt * wave) * second.data
         rhs_n = (
             scaled @ (un[1:-1] + 0.5 * ht * vn[1:-1])
-            + (1.0 + damping) * vn[1:-1]
+            + (mu + damping) * vn[1:-1]
             + dt * (0.5 * (fn1[1:-1] + fn2[1:-1]) + vl2 / vt2 * strain)
         )
         rhs_b = (
             scaled @ (ub[1:-1] + 0.5 * ht * vb[1:-1])
-            + (1.0 + damping) * vb[1:-1]
+            + (mu + damping) * vb[1:-1]
             + ht * (fb1[1:-1] + fb2[1:-1])
         )
 
@@ -445,7 +465,7 @@ def solve(
         tau = -(ht**2) * wave
         *_, speed, info = lapack.dgtsv(
             tau * lower,
-            1.0 - damping + tau * diagonal,
+            mu - damping + tau * diagonal,
             tau * upper,
             np.column_stack((rhs_n, rhs_b)),
         )
