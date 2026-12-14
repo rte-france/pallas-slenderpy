@@ -756,7 +756,9 @@ def test_coupling_dampers_keep_their_own_force(sb, clamp_params, cable_params):
     """Each damper sends its own clamp force to the cable.
 
     The order of the dampers in the dictionary must not matter; when the
-    clamp force of the last damper was sent to every clamp, it did.
+    clamp force of the last damper was sent to every clamp, it did. The
+    order changes the order of the sums of the step, hence a round-off
+    tolerance.
     """
     heavy = MassParameters(
         length_to_clamp=0.25,
@@ -769,7 +771,10 @@ def test_coupling_dampers_keep_their_own_force(sb, clamp_params, cable_params):
     second = {"heavy": _sb_entry(other, 12.0), "light": _sb_entry(sb, 4.0)}
     res_first, _ = _forced_with_sb(first, periods=3.0)
     res_second, _ = _forced_with_sb(second, periods=3.0)
-    np.testing.assert_array_equal(res_first["z"].values, res_second["z"].values)
+    z = res_first["z"].values
+    np.testing.assert_allclose(
+        z, res_second["z"].values, rtol=0.0, atol=1e-12 * np.abs(z).max()
+    )
 
 
 @pytest.mark.parametrize("model, approx", CASES)
