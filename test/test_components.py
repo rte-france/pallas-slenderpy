@@ -1,9 +1,10 @@
 from dataclasses import FrozenInstanceError
 
+import numpy as np
 import pytest
 
 from slenderpy.boundary_condition import BoundaryCondition
-from slenderpy.components import Conductor, Span
+from slenderpy.components import Conductor, PointMasses, Span
 
 
 def test_conductor_minimal():
@@ -124,3 +125,67 @@ def test_reexported_from_package():
 
     assert PkgConductor is Conductor
     assert PkgSpan is Span
+
+
+# --- point masses -------------------------------------------------------------
+
+
+def test_point_masses_are_stored_as_tuples_of_floats():
+    masses = PointMasses(positions=[1, 2.5], masses=np.array([3, 4]))
+    assert masses.positions == (1.0, 2.5)
+    assert masses.masses == (3.0, 4.0)
+    with pytest.raises(FrozenInstanceError):
+        masses.positions = (0.0,)
+
+
+@pytest.mark.parametrize(
+    "positions, masses",
+    [
+        ((1.0,), (1.0, 2.0)),
+        ((-1.0,), (1.0,)),
+        ((float("nan"),), (1.0,)),
+        ((1.0,), (-1.0,)),
+        ((1.0,), (float("inf"),)),
+    ],
+    ids=["lengths", "negative position", "nan position", "negative", "infinite"],
+)
+def test_point_masses_reject_invalid(positions, masses):
+    with pytest.raises(ValueError):
+        PointMasses(positions, masses)
+
+
+def test_point_masses_on_a_node_go_to_that_node():
+    x = np.linspace(0.0, 10.0, 11)
+    lineic = PointMasses((3.0,), (2.0,)).lineic(x)
+    expected = np.zeros(11)
+    expected[3] = 2.0 / 1.0
+    np.testing.assert_allclose(lineic, expected, atol=1e-15)
+
+
+def test_point_masses_between_nodes_are_shared_by_distance():
+    x = np.linspace(0.0, 10.0, 11)
+    lineic = PointMasses((3.25,), (4.0,)).lineic(x)
+    assert lineic[3] == pytest.approx(3.0)
+    assert lineic[4] == pytest.approx(1.0)
+    assert np.count_nonzero(lineic) == 2
+
+
+@pytest.mark.parametrize("uniform", [True, False])
+def test_point_masses_keep_their_total(uniform):
+    """lineic times the half-cell of each node sums to the total mass."""
+    x = np.linspace(0.0, 10.0, 11) if uniform else np.linspace(0.0, 1.0, 11) ** 2 * 10
+    s = x if uniform else 1.1 * x + 0.05 * x**2
+    masses = PointMasses((0.0, 0.3, 5.5, 9.99, 10.0), (1.0, 2.0, 3.0, 4.0, 5.0))
+    cell = np.r_[s[1] - s[0], s[2:] - s[:-2], s[-1] - s[-2]] / 2.0
+    assert np.sum(masses.lineic(x, s) * cell) == pytest.approx(15.0)
+
+
+def test_point_masses_past_the_span_raise():
+    with pytest.raises(ValueError, match="past the span end"):
+        PointMasses((10.5,), (1.0,)).lineic(np.linspace(0.0, 10.0, 11))
+
+
+def test_point_masses_reexported_from_package():
+    import slenderpy
+
+    assert slenderpy.PointMasses is PointMasses

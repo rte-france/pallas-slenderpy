@@ -55,8 +55,9 @@ class EnergyBalance:
 
     Parameters
     ----------
-    mass : float
-        Mass per unit length (kg/m).
+    mass : float or np.ndarray
+        Mass per unit length (kg/m), a scalar or its values at the nodes of
+        the extended grid when point masses make it vary.
     tension : float
         Tension (N).
     damp : float
@@ -77,7 +78,7 @@ class EnergyBalance:
 
     def __init__(
         self,
-        mass: float,
+        mass: float | np.ndarray,
         tension: float,
         damp: float,
         law: Bending,
@@ -108,7 +109,7 @@ class EnergyBalance:
         return np.sum(a) - 0.5 * (a[0] + a[-1])
 
     def _kinetic_energy(self, v: np.ndarray) -> float:
-        return 0.5 * self.mass * self.ds * np.sum(v[2:-2] ** 2)
+        return 0.5 * self.ds * np.sum((self.mass * v**2)[2:-2])
 
     def _tension_energy(self, y: np.ndarray) -> float:
         return 0.5 * self.tension * self.ds * np.sum((np.diff(y[1:-1]) / self.ds) ** 2)
