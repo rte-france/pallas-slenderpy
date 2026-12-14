@@ -484,6 +484,17 @@ The works are cumulated from ``t0``, where they are zero, and
 
 is constant in time.
 
+Point masses, e.g. stockbridge dampers taken without their dynamics, are
+given to [](`~slenderpy.beam.dynamic.solve_dynamic`) as ``added_mass``, a
+dictionary of masses (kg) keyed by their positions (m, in
+$[0, L]$). Each mass is spread on the two nearest nodes in proportion to the
+distance, and adds ``mass / ds`` to the mass per unit length of their rows.
+The masses enter the inertia only: their weight is not added to ``force``
+and they are not damped by $\zeta$. They are included in ``kinetic_energy``
+and in the inertia work of ``numerical_work``, so the balance above still
+holds. A mass on a support is not felt, the support rows prescribing the
+motion.
+
 ``numerical_work`` has no continuous counterpart: it measures what the time
 scheme removes, and falls quickly as the step resolves the motion. On the
 440 m span below (clamped, initial shape $\sin^3$, half of whose energy lies

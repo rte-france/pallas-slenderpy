@@ -80,6 +80,33 @@ def newmark_parameters(alpha_m: float, alpha_f: float) -> tuple[float, float]:
     return gamma, 0.25 * (gamma + 0.5) ** 2
 
 
+class _AddedMassBalance(_energy.EnergyBalance):
+    """``EnergyBalance`` with the added masses in the inertia.
+
+    ``added`` is the added mass per unit length on the extended grid (kg/m),
+    on top of the conductor mass of the base class.
+    """
+
+    def __init__(self, added: np.ndarray, *args) -> None:
+        super().__init__(*args)
+        self.added = added
+
+    def _kinetic_energy(self, v: np.ndarray) -> float:
+        extra = 0.5 * self.ds * np.sum(self.added[2:-2] * v[2:-2] ** 2)
+        return super()._kinetic_energy(v) + extra
+
+    def step(self, y_old, y_new, v_old, v_new, a_old, a_new, *args) -> None:
+        super().step(y_old, y_new, v_old, v_new, a_old, a_new, *args)
+        # inertia work of the added masses, with the weights of the scheme;
+        # their kinetic energy increment is already in the base step, through
+        # _kinetic_energy
+        dy = (y_new - y_old)[2:-2]
+        inertia = (1.0 - self.alpha_m) * a_new + self.alpha_m * a_old
+        self.works["numerical_work"] += self.ds * np.sum(
+            self.added[2:-2] * inertia[2:-2] * dy
+        )
+
+
 def solve_dynamic(
     conductor: Conductor,
     span: Span,
@@ -91,6 +118,7 @@ def solve_dynamic(
     initial_position: np.ndarray[float] | None = None,
     initial_velocity: np.ndarray[float] | None = None,
     initial_bending_moment: Optional[np.ndarray[float]] = None,
+    added_mass: dict[float, float] | None = None,
     zeta: float = 0.0,
     tol: float = 1.0e-06,
     max_iter: int = 64,
@@ -231,6 +259,13 @@ def solve_dynamic(
     initial_bending_moment : np.ndarray, optional
         Initial bending moment, used by the varying model to initialise the
         hysteresis variable. Default the static law at the initial curvature.
+    added_mass : dict[float, float], optional
+        Point masses on the beam: the keys are their positions (m, in
+        ``[0, span.length]``), the values the masses (kg), spread on the two
+        nearest nodes in proportion to the distance. Each node row stands for a
+        length ``ds`` of beam, so a mass adds ``mass / ds`` to the mass per unit
+        length of its nodes. They enter the inertia only, not the damping.
+        Default None, no added mass.
     zeta : float, optional
         Damping ratio, by default 0. The damping coefficient is
         ``2*mass*(2*pi*f0)*zeta`` with ``f0`` the first taut-string frequency.
@@ -309,6 +344,25 @@ def solve_dynamic(
     bc = span.boundary_conditions
     order = bc.order
 
+    # mass per unit length on the span nodes, with the added masses
+    mass = np.full(ns, conductor.mass)
+    if added_mass is not None:
+        for position, value in added_mass.items():
+            if value < 0.0:
+                raise ValueError(f"added mass at {position} m is negative: {value} kg")
+            if not 0.0 <= position <= span.length:
+                raise ValueError(
+                    f"added mass position {position} m is outside the span "
+                    f"[0, {span.length}]"
+                )
+            id_real = position / ds
+            id_low = min(int(np.floor(id_real)), ns - 2)
+            dist = id_real - id_low
+            mass[id_low] += (1 - dist) * value / ds
+            mass[id_low + 1] += dist * value / ds
+    # on the extended grid; the ghost rows carry the boundary conditions
+    mass = np.pad(mass, 1, mode="edge")
+
     # operators; fourth_derivative already zeroes its border rows
     D2 = fdu.clean_matrix(order, fdu.second_derivative(ne, ds))
     D4 = fdu.fourth_derivative(ne, ds)
@@ -321,7 +375,7 @@ def solve_dynamic(
     damp = 2.0 * conductor.mass * 2.0 * np.pi * f0 * zeta
     ei_D4 = law.ei_linear * D4
     stiffness = ei_D4 - span.tension * D2
-    mass_matrix = conductor.mass * identity
+    mass_matrix = fdu.clean_matrix(order, sp.sparse.diags(mass))
     damping_matrix = damp * identity
     damped_mass = (1.0 - alpha_m) * mass_matrix + weight_new * damping_matrix
     A = damped_mass + weight_new * dy_dv * stiffness + BC
@@ -415,8 +469,16 @@ def solve_dynamic(
     if energy:
         lov += list(_energy.NAMES)
         lov_dims += [1] * len(_energy.NAMES)
-        balance = _energy.EnergyBalance(
-            conductor.mass, span.tension, damp, law, ds, dt, alpha_m, alpha_f
+        balance = _AddedMassBalance(
+            mass - conductor.mass,
+            conductor.mass,
+            span.tension,
+            damp,
+            law,
+            ds,
+            dt,
+            alpha_m,
+            alpha_f,
         )
         balance.start(y_old)
     res = simulation.Results(
@@ -458,7 +520,7 @@ def solve_dynamic(
             - stiffness @ y_old
             - (D2 @ moment_old - ei_D4 @ y_old),
         )
-        / conductor.mass
+        / mass
     )
     a_old = bc.extend(a_old[1:-1], ds, np.zeros(ne))
 

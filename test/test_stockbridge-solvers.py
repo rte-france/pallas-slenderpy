@@ -12,7 +12,7 @@ from slenderpy.beam.static.frequency import (
     natural_frequencies_hinged,
     natural_frequency,
 )
-from slenderpy.boundary_condition import clamped, hinged
+from slenderpy.boundary_condition import BoundaryCondition, clamped, hinged
 from slenderpy.components import Conductor, Span
 from slenderpy.force.air import Air
 from slenderpy.force.core import Gravity, PointExcitation
@@ -611,3 +611,223 @@ def test_coupling_without_damper_matches_solve_dynamic(approx_curvature):
     assert np.array_equal(coupled["n_iter"].values, plain["n_iter"].values)
     scale = np.abs(plain["z"].values).max()
     assert np.abs(coupled["z"].values - plain["z"].values).max() <= 1e-12 * scale
+
+
+# --- energy balance of the coupled solver ---------------------------------
+
+ENERGY = (
+    "kinetic_energy",
+    "tension_energy",
+    "bending_energy",
+    "external_work",
+    "damping_work",
+    "hysteresis_work",
+    "curvature_work",
+    "numerical_work",
+    "boundary_work",
+)
+
+# short span whose fifth mode, near 10 Hz, is in the range of the dampers
+_SHORT_SPAN = Span(length=40.0, tension=39e3, boundary_conditions=hinged())
+_SHORT_MODE = 5
+
+
+def _short_frequency():
+    return _SHORT_MODE * natural_frequency(
+        _SHORT_SPAN.length, _SHORT_SPAN.tension, CONDUCTOR.mass
+    )
+
+
+def _forced_with_sb(sb_dict, periods=10.0, **kwargs):
+    """Fifth mode of the short span, excited at an antinode, with dampers."""
+    f = _short_frequency()
+    parameters = simulation.Parameters(
+        ns=101, tf=periods / f, dt=1.0 / (100 * f), dr=1.0 / (100 * f)
+    )
+    force = Gravity(CONDUCTOR.mass) + PointExcitation(
+        frequency=f, amplitude=50.0, position=0.3 * _SHORT_SPAN.length
+    )
+    return solve_dynamic_with_sb(
+        sb_dict, CONDUCTOR, _SHORT_SPAN, parameters, force=force, **kwargs
+    )
+
+
+def _sb_entry(sb, position):
+    return {
+        "stockbridge": sb,
+        "position": position,
+        "initial condition right": np.zeros(sb.mass_right.nb_unknowns),
+        "initial condition left": np.zeros(sb.mass_left.nb_unknowns),
+    }
+
+
+def _cable_balance(res):
+    """The quantity the energy balance of the coupled solver keeps constant."""
+    v = {name: res[name].values for name in ENERGY + ("stockbridge_work",)}
+    return (
+        v["kinetic_energy"]
+        + v["tension_energy"]
+        + v["bending_energy"]
+        + v["damping_work"]
+        + v["hysteresis_work"]
+        + v["curvature_work"]
+        + v["numerical_work"]
+        - v["external_work"]
+        - v["boundary_work"]
+        - v["stockbridge_work"]
+    )
+
+
+def _cable_scale(res):
+    return max(
+        np.nanmax(np.abs(res[name].values)) for name in ENERGY + ("stockbridge_work",)
+    )
+
+
+def test_coupling_energy_fields_layout(sb):
+    sb_dict = {"sb1": _sb_entry(sb, 4.0)}
+    plain, _ = _forced_with_sb(sb_dict, periods=1.0)
+    res, _ = _forced_with_sb(sb_dict, periods=1.0, energy=True)
+    assert res.lov() == plain.lov() + list(ENERGY) + ["stockbridge_work"]
+    for name in ENERGY + ("stockbridge_work",):
+        assert res.lov_dims[name] == 1, name
+        assert res[name].values.shape == (len(res.lot()),), name
+    for name in ENERGY[3:] + ("stockbridge_work",):
+        assert res[name].values[0] == 0.0, name
+    # the balance does not change the solve
+    np.testing.assert_array_equal(res["z"].values, plain["z"].values)
+
+
+@pytest.mark.parametrize("model, approx", CASES)
+def test_coupling_energy_balance_closes(sb, model, approx):
+    res, _ = _forced_with_sb(
+        {"sb1": _sb_entry(sb, 4.0)},
+        model=model,
+        approx_curvature=approx,
+        zeta=0.01,
+        tol=1e-10,
+        energy=True,
+    )
+    balance = _cable_balance(res)
+    assert np.abs(balance - balance[0]).max() <= 1e-8 * _cable_scale(res)
+    # the dampers take energy from the cable
+    work = res["stockbridge_work"].values
+    assert work[-1] < 0.0
+    assert np.abs(work).max() > 1e-3 * _cable_scale(res)
+
+
+@pytest.mark.parametrize("approx_curvature", [True, False])
+def test_coupling_energy_without_damper_matches_solve_dynamic(approx_curvature):
+    span = Span(length=4.9016908, tension=80.0, boundary_conditions=clamped())
+    ns = 101
+    parameters = simulation.Parameters(ns=ns, t0=0.0, tf=0.1, dt=0.002, dr=0.01)
+    x = np.linspace(0.0, span.length, ns)
+    common = dict(
+        model=BendingModel.VARYING,
+        force=Gravity(CONDUCTOR.mass),
+        approx_curvature=approx_curvature,
+        initial_position=1.02
+        * shape.solve(
+            CONDUCTOR,
+            span,
+            Gravity(CONDUCTOR.mass)(x, 0.0, 0.0, 0.0, 0.0, 0.0)[1],
+            ns,
+            model=BendingModel.VARYING,
+            approx_curvature=approx_curvature,
+        ),
+        energy=True,
+    )
+    plain = solve_dynamic(CONDUCTOR, span, parameters, **common)
+    coupled, _ = solve_dynamic_with_sb({}, CONDUCTOR, span, parameters, **common)
+
+    scale = max(np.abs(plain[name].values).max() for name in ENERGY)
+    for name in ENERGY:
+        np.testing.assert_allclose(
+            coupled[name].values,
+            plain[name].values,
+            rtol=0.0,
+            atol=1e-12 * scale,
+            err_msg=name,
+        )
+    assert np.all(coupled["stockbridge_work"].values == 0.0)
+
+
+def test_coupling_dampers_keep_their_own_force(sb, clamp_params, cable_params):
+    """Each damper sends its own clamp force to the cable.
+
+    The order of the dampers in the dictionary must not matter; when the
+    clamp force of the last damper was sent to every clamp, it did.
+    """
+    heavy = MassParameters(
+        length_to_clamp=0.25,
+        length_to_centroid=0.0325,
+        mass=2.0,
+        moment_of_inertia=0.004,
+    )
+    other = Stockbridge(clamp_params, heavy, cable_params, heavy, cable_params)
+    first = {"light": _sb_entry(sb, 4.0), "heavy": _sb_entry(other, 12.0)}
+    second = {"heavy": _sb_entry(other, 12.0), "light": _sb_entry(sb, 4.0)}
+    res_first, _ = _forced_with_sb(first, periods=3.0)
+    res_second, _ = _forced_with_sb(second, periods=3.0)
+    np.testing.assert_array_equal(res_first["z"].values, res_second["z"].values)
+
+
+@pytest.mark.parametrize("model, approx", CASES)
+def test_coupling_converging_in_time(sb, model, approx):
+    """Refining the time step converges, dampers included.
+
+    Runs at ``dt``, ``dt/4`` and ``dt/16`` of the forced fifth mode of the
+    short span, the finest as the reference, as ``test_converging_in_time``
+    of the beam solver. The clamp force is lagged by one step, so the coupled
+    solve is first order: a 4x refinement cuts the error of the position and
+    of the clamp force about 5 times (measured), of eta about 2.8 times.
+    """
+    f = _short_frequency()
+    solutions, dampers = {}, {}
+    for refinement in (1, 4, 16):
+        parameters = simulation.Parameters(
+            ns=101, tf=2.0 / f, dt=1.0 / (25 * f * refinement), dr=0.2 / f, los=101
+        )
+        force = Gravity(CONDUCTOR.mass) + PointExcitation(
+            frequency=f, amplitude=50.0, position=0.3 * _SHORT_SPAN.length
+        )
+        solutions[refinement], dampers[refinement] = solve_dynamic_with_sb(
+            {"sb1": _sb_entry(sb, 4.0)},
+            CONDUCTOR,
+            _SHORT_SPAN,
+            parameters,
+            model=model,
+            approx_curvature=approx,
+            force=force,
+        )
+
+    def gap(first, second):
+        return float(np.sqrt(np.mean((first - second) ** 2)))
+
+    fields = ("z", "vz", "eta") if model == BendingModel.VARYING else ("z", "vz")
+    for field in fields:
+        reference = solutions[16][field].values
+        coarse = gap(solutions[1][field].values, reference)
+        fine = gap(solutions[4][field].values, reference)
+        assert coarse / fine > 2.0, (field, coarse / fine)
+
+    clamp = {r: dampers[r]["sb1"].general["force_clamp"].values for r in dampers}
+    coarse = gap(clamp[1], clamp[16])
+    fine = gap(clamp[4], clamp[16])
+    assert coarse / fine > 2.0, ("force_clamp", coarse / fine)
+
+
+def test_coupling_order_2_boundary_conditions_raise(sb):
+    span = Span(length=40.0, tension=39e3, boundary_conditions=BoundaryCondition(2))
+    parameters = simulation.Parameters(ns=11, tf=0.01, dt=0.001)
+    with pytest.raises(ValueError, match="order-4"):
+        solve_dynamic_with_sb({"sb1": _sb_entry(sb, 4.0)}, CONDUCTOR, span, parameters)
+
+
+@pytest.mark.parametrize("position", [0.0, -1.0, 40.0, 41.0])
+def test_coupling_damper_outside_the_span_raises(sb, position):
+    parameters = simulation.Parameters(ns=11, tf=0.01, dt=0.001)
+    with pytest.raises(ValueError, match="not inside the span"):
+        solve_dynamic_with_sb(
+            {"sb1": _sb_entry(sb, position)}, CONDUCTOR, _SHORT_SPAN, parameters
+        )

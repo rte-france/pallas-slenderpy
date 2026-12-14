@@ -10,6 +10,7 @@ import slenderpy.beam.curvature as curvature
 import slenderpy.fd_utils as fdu
 from slenderpy import _progress_bar as spb
 from slenderpy import simulation
+from slenderpy.beam import _energy
 from slenderpy.beam.bending import BendingModel
 from slenderpy.beam.dynamic import newmark_parameters
 from slenderpy.beam.static import shape
@@ -35,10 +36,23 @@ def solve_dynamic_with_sb(
     zeta: Optional[float] = 0,
     tol: float = 1.0e-06,
     max_iter: int = 64,
+    energy: bool = False,
     alpha_m: float = 0.1,
     alpha_f: float = 0.37,
 ) -> tuple[simulation.Results, dict[str, Result]]:
     """Solver for the dynamic coupling of a beam with stockbridge dampers.
+
+    The coupling is explicit: each damper is driven by the vertical
+    acceleration of the cable at its clamp, and its clamp force is applied to
+    the cable at the next step. The clamp rotation is not coupled: its
+    acceleration is set to zero and the clamp moment is not applied to the
+    cable.
+
+    The lag of the clamp force makes the solve first order in time. It also
+    limits its stability: the inertia of the dampers is lagged with it, and
+    the solve diverges, whatever the time step, when the dampers weigh a
+    sizeable part of the span. A 2.2 kg damper is stable on a 40 m span of
+    63 kg and diverges on a 4.9 m span of 7.7 kg, under 80 N as under 39 kN.
 
     Parameters
     ----------
@@ -46,7 +60,8 @@ def solve_dynamic_with_sb(
         One entry per damper, keyed by its name. Each value is a dictionary
         with the keys ``"stockbridge"`` (the
         [](`~slenderpy.stockbridge.core.stockbridge.Stockbridge`)),
-        ``"position"`` (its distance from support 1, m), ``"initial condition
+        ``"position"`` (its distance from support 1, m, strictly inside the
+        span; the clamp is attached to the nearest inner node), ``"initial condition
         right"`` and ``"initial condition left"`` (the initial states of its two
         masses).
     conductor : Conductor
@@ -85,6 +100,19 @@ def solve_dynamic_with_sb(
         residual. Default 1e-06.
     max_iter : int, optional
         Maximum number of Newton iterations per step. Default 64.
+    energy : bool, optional
+        If True, adds the energy balance of the cable to the results, as for
+        [](`~slenderpy.beam.dynamic.solve_dynamic`). Only the cable is
+        accounted for: the energies stored in the stockbridge dampers are
+        not computed. The work of their clamp forces on the cable is kept
+        apart from ``external_work``, in ``stockbridge_work`` (J, negative
+        when the dampers take energy from the cable), so that
+
+            kinetic_energy + tension_energy + bending_energy + damping_work
+                + hysteresis_work + curvature_work + numerical_work
+                - external_work - boundary_work - stockbridge_work
+
+        stays constant. Default False.
     alpha_m : float, optional
         Weight of the inertia at the start of the step in the generalized-alpha
         scheme, as for [](`~slenderpy.beam.dynamic.solve_dynamic`). Default 0.1.
@@ -96,13 +124,22 @@ def solve_dynamic_with_sb(
     tuple[simulation.Results, dict[str, Result]]
         The beam results, with the variables of
         [](`~slenderpy.beam.dynamic.solve_dynamic`) (``z``, ``vz``,
-        ``curvature``, ``moment``, ``eta``, ``n_iter``), and a dictionary of
-        Result objects for each stockbridge damper.
+        ``curvature``, ``moment``, ``eta``, ``n_iter``, plus the energy terms
+        when ``energy`` is True), and a dictionary of Result objects for each
+        stockbridge damper.
     """
     model = BendingModel(model)
 
     if span.boundary_conditions is None:
         raise ValueError("span.boundary_conditions is required for a beam solve")
+    if span.boundary_conditions.order != 4:
+        raise ValueError("a beam solve needs order-4 boundary conditions")
+    for key, value in stockbridges_dict.items():
+        if not 0.0 < value["position"] < span.length:
+            raise ValueError(
+                f"stockbridge {key} at {value['position']} m is not inside the "
+                f"span ]0, {span.length}["
+            )
 
     law = bending.create(conductor, span, model, ei)
 
@@ -222,15 +259,29 @@ def solve_dynamic_with_sb(
     eta_old = law.initial_eta(initial_bending_moment, chi_old)
 
     # output
-    lov = ["z", "vz", "curvature", "moment", "eta", "n_iter"]  # TODO ajouter energies
+    lov = ["z", "vz", "curvature", "moment", "eta", "n_iter"]
     lot = parameters.time_vector_output().tolist()
+    lov_dims = [2, 2, 2, 2, 2, 1]
+    balance = None
+    # cumulated work of the stockbridge clamp forces on the cable (J)
+    stockbridge_work = 0.0
+    if energy:
+        lov += list(_energy.NAMES) + ["stockbridge_work"]
+        lov_dims += [1] * (len(_energy.NAMES) + 1)
+        # energy balance of the cable only, on the extended grid as in
+        # beam.dynamic.solve_dynamic; the stockbridges are not included
+        balance = _energy.EnergyBalance(
+            conductor.mass, span.tension, damp, law, ds, dt, alpha_m, alpha_f
+        )
+        balance.start(y_old)
     res_cable = simulation.Results(
         lot=lot,
         lov=lov,
-        lov_dims=[2, 2, 2, 2, 2, 1],
+        lov_dims=lov_dims,
         los=parameters.los,
     )
     res_cable.start_timer()
+    moment_old = law.dynamic_moment(chi_old, eta_old)
     res_cable.update(
         0,
         x / span.length,
@@ -239,15 +290,21 @@ def solve_dynamic_with_sb(
             y_old[1:-1],
             v_old[1:-1],
             chi_old[1:-1],
-            law.dynamic_moment(chi_old, eta_old)[1:-1],
+            moment_old[1:-1],
             eta_old[1:-1],
             0,
-        ],
+        ]
+        + (
+            []
+            if balance is None
+            else balance.values(y_old, v_old, chi_old) + [stockbridge_work]
+        ),
     )
 
     acc_clamp_old = [0 for _ in stockbridges_dict.values()]
     acc_ang_clamp_old = [0 for _ in stockbridges_dict.values()]
-    force_clamp = np.array([0 for _ in stockbridges_dict.values()])
+    # clamp force of each damper, applied to the cable at the next step
+    force_clamp = np.zeros(len(stockbridges_dict))
 
     # Initialize stockbridge state and result containers for each damper.
     u1_old = [
@@ -304,7 +361,7 @@ def solve_dynamic_with_sb(
             + force_sb_old
             - damping_matrix @ v_old
             - stiffness @ y_old
-            - (D2 @ law.dynamic_moment(chi_old, eta_old) - ei_D4 @ y_old),
+            - (D2 @ moment_old - ei_D4 @ y_old),
         )
         / conductor.mass
     )
@@ -315,12 +372,11 @@ def solve_dynamic_with_sb(
 
         # Apply previous stockbridge forces to the beam as distributed loads.
         # The stencil weights approximate the clamp force on adjacent beam nodes.
+        # np.add.at accumulates the loads of dampers sharing a node.
         force_sb_new = np.zeros(ne)
-        force_sb_new[id_pos_extended] += (
-            -0.5 * 2 * force_clamp / d
-        )  # TODO tester sans distriuer sur 3 points
-        force_sb_new[id_pos_extended + 1] += -0.25 * 2 * force_clamp / d
-        force_sb_new[id_pos_extended - 1] += -0.25 * 2 * force_clamp / d
+        np.add.at(force_sb_new, id_pos_extended, -0.5 * 2 * force_clamp / d)
+        np.add.at(force_sb_new, id_pos_extended + 1, -0.25 * 2 * force_clamp / d)
+        np.add.at(force_sb_new, id_pos_extended - 1, -0.25 * 2 * force_clamp / d)
 
         # the force is evaluated at the state of the previous step
         load_old = vertical_force(t_old, y_old, v_old) + force_sb_old
@@ -350,7 +406,7 @@ def solve_dynamic_with_sb(
             eta_new = eta_old
             n_iter = 1
         else:
-            remainder_old = D2 @ law.dynamic_moment(chi_old, eta_old) - ei_D4 @ y_old
+            remainder_old = D2 @ moment_old - ei_D4 @ y_old
 
             def step_state(v, branch=None):
                 """State and step residual reached by a candidate velocity.
@@ -489,7 +545,8 @@ def solve_dynamic_with_sb(
             u2_new[idx] = sp.sparse.linalg.spsolve(A2, rhs2)
 
             # Compute the clamp forces produced by the updated mass states.
-            force_clamp, _ = sb.clamp.compute_forces_at_clamp(
+            # the clamp moment is not applied to the cable (see the docstring)
+            force_clamp[idx], _ = sb.clamp.compute_forces_at_clamp(
                 u1_new[idx][4],
                 u2_new[idx][4],
                 u1_new[idx][5],
@@ -512,6 +569,34 @@ def solve_dynamic_with_sb(
             u2_old[idx] = np.array(u2_new[idx])
 
         acc_clamp_old = acc_clamp_new
+
+        moment_new = law.dynamic_moment(chi_new, eta_new)
+        if balance is not None:
+            # the clamp forces of the stockbridges are taken out of the loads
+            # of the balance, so that external_work holds the other forces
+            # only. Their work is the one the scheme applies, the forces at
+            # n+1 and n weighted by 1 - alpha_f and alpha_f, over the rows the
+            # scheme solves: it is the external_work and the part of
+            # numerical_work they would have carried, and the balance closes
+            dy_solved = (y_new - y_old)[2:-2]
+            sb_load = (1.0 - alpha_f) * force_sb_new + alpha_f * force_sb_old
+            stockbridge_work += ds * np.sum(sb_load[2:-2] * dy_solved)
+            balance.step(
+                y_old,
+                y_new,
+                v_old,
+                v_new,
+                a_old,
+                a_new,
+                chi_old,
+                chi_new,
+                moment_old,
+                moment_new,
+                eta_old,
+                eta_new,
+                load_old - force_sb_old,
+                load_new - force_sb_new,
+            )
         force_sb_old = force_sb_new
 
         if (step + 1) % parameters.rr == 0:
@@ -523,10 +608,15 @@ def solve_dynamic_with_sb(
                     y_new[1:-1],
                     v_new[1:-1],
                     chi_new[1:-1],
-                    law.dynamic_moment(chi_new, eta_new)[1:-1],
+                    moment_new[1:-1],
                     eta_new[1:-1],
                     n_iter,
-                ],
+                ]
+                + (
+                    []
+                    if balance is None
+                    else balance.values(y_new, v_new, chi_new) + [stockbridge_work]
+                ),
             )
             pb.update(parameters.rr)
 
@@ -541,6 +631,7 @@ def solve_dynamic_with_sb(
                 )
 
         t_old = t_new
+        moment_old = moment_new
         v_prev = v_old
         y_old, v_old, a_old = y_new, v_new, a_new
         chi_old, eta_old = chi_new, eta_new
@@ -556,7 +647,7 @@ def solve_dynamic_with_sb(
                 "z": y_old[1:-1],
                 "vz": v_old[1:-1],
                 "curvature": chi_old[1:-1],
-                "moment": law.dynamic_moment(chi_old, eta_old)[1:-1],
+                "moment": moment_old[1:-1],
                 "eta": eta_old[1:-1],
             }
         )

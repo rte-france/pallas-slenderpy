@@ -33,5 +33,36 @@ Solvers, all re-exported by `slenderpy.stockbridge`:
   give the same steps.
   The clamp acceleration passed to the dampers is the one of the beam step.
 
+The coupling of
+[](`~slenderpy.stockbridge.coupling.beam_coupling.solve_dynamic_with_sb`) is
+explicit: the clamp force of each damper is applied to the beam at the next
+step. Only the vertical motion is coupled: the clamp rotation is set to zero
+and the clamp moment is not applied to the beam. Each damper is attached to
+the node nearest its position, which must lie strictly inside the span.
+
+The lag makes the coupled solve first order in time: on a 40 m span under
+39 kN, forced on its fifth mode (about 10 Hz) with a 2.2 kg damper, a 4 times
+smaller step cuts the error of the position and of the clamp force about 5
+times. The lag also limits the stability: the inertia of the dampers is
+lagged with their force, and the solve diverges, whatever the time step, when
+the dampers weigh a sizeable part of the span. The same damper is stable on
+the 40 m span (63 kg) and diverges on a 4.9 m span (7.7 kg), under 80 N as
+under 39 kN. For such spans, the masses of the dampers can be given without
+their dynamics to [](`~slenderpy.beam.dynamic.solve_dynamic`) as
+``added_mass`` (see [the beam page](beam.qmd)), which treats them implicitly.
+
+With ``energy=True``, the results hold the energy balance of the beam, as for
+[](`~slenderpy.beam.dynamic.solve_dynamic`) (see [the beam page](beam.qmd)),
+plus ``stockbridge_work``, the work of the clamp forces of the dampers on the
+beam, cumulated from ``t0`` (J, negative when the dampers take energy from
+the beam). It is kept apart from ``external_work``, so that
+
+    kinetic_energy + tension_energy + bending_energy
+        + damping_work + hysteresis_work + curvature_work + numerical_work
+        - external_work - boundary_work - stockbridge_work
+
+is constant in time. Only the beam is accounted for: the energies stored and
+dissipated in the dampers are not computed.
+
 The script `examples/stockbridge.py` runs each of them; it is not rendered in
 this documentation while the API changes.
