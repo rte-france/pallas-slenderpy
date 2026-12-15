@@ -47,6 +47,48 @@ contract](simulation.qmd#the-output-contract).
 [](`slenderpy.force.air`): the air density and viscosity
 ([](`~slenderpy.force.air.Air`)) and the cylinder drag coefficient.
 
+[](`slenderpy.force.shaker`), forces in closed loop that hold the vibration
+amplitude (m) of a mode at a target, as a laboratory shaker:
+
+- [](`~slenderpy.force.shaker.TargetExcitation`): a force with the shape of
+  the mode, distributed along the span;
+- [](`~slenderpy.force.shaker.ShakerExcitation`): the same control with the
+  force applied at one node, the amplitude measured at a sensor node, and
+  optionally held at a third node far from the shaker.
+
+## Holding an amplitude: shakers
+
+The shaker forces are proportional to the modal velocity, with a gain that a
+proportional-integral control adjusts at each step so that the amplitude, half
+the peak-to-peak displacement over the last period, reaches the target. They
+are stateful and zero on a span at rest:
+
+- start the solve from a small vibration of the mode, e.g. an initial velocity
+  with its shape;
+- use a new force object (or call `reset()`) for each solve;
+- pass the static shape as `rest` when the displacement is not measured
+  from it: on the cable (the solver gives absolute positions) and on a beam
+  that also carries its weight.
+
+```python
+import numpy as np
+
+from slenderpy.force.shaker import ShakerExcitation
+
+# mode 2 of a 20 m span at fn (Hz), held at 2 cm at the antinode x = 5 m
+shaker = ShakerExcitation(
+    conductor.mass, 2, fn, 0.02, relaxation=5.0, position=5.0, sensor=5.0
+)
+seed = 2.0 * np.pi * fn * 1.0e-3 * np.sin(2.0 * np.pi * x / 20.0)
+res = solve_dynamic(
+    conductor, span, parameters, force=shaker, initial_velocity=seed
+)
+```
+
+The span vibrates at the frequency of the mode in the solved model; the
+`frequency` given to the force only sets the time scales (period of the
+amplitude measurement, control time constant), so a close estimate is enough.
+
 ## Composition
 
 Provided forces add up with `+`:
