@@ -97,6 +97,17 @@ interface is global:
   normal and binormal. The weight must not be included: a `Gravity` force is
   refused.
 - `zeta`: a damping ratio on the first taut-string mode.
+- `point_masses`: a [](`~slenderpy.components.PointMasses`) of masses (kg)
+  at horizontal positions (m), spread on the two nodes around each of them as
+  in the beam solver, per unit arc length. They add to the inertia, not to
+  the damping, and their weight is always applied, the weight of the cable
+  being part of the model; the default start is the static shape under it.
+  The model stays written around the catenary of the bare cable, with its
+  uniform tension: the point weights are a load on top of it, as any other,
+  which holds for masses small against the weight of the span. Their weight
+  stretches the cable, and the uniform strain carries the tension rise to the
+  out-of-plane motion: 60 kg at the middle of a 440 m span under 31 kN raise
+  the tension by about 11 %.
 - Results: global `x`, `y`, `z` and `dtension`, the dynamic increment of
   axial force; the final state holds `position` and `velocity` for a restart.
 
@@ -208,10 +219,10 @@ normal and binormal. [](`~slenderpy.cable.dynamic.solve`) with
 
 | name | meaning |
 |------|---------|
-| ``kinetic_energy`` | $E_k$, interior nodes |
+| ``kinetic_energy`` | $E_k$, interior nodes, point masses included |
 | ``tension_energy`` | $E_H$, slopes of the segments |
 | ``axial_energy`` | $E_A$, with the strain above |
-| ``external_work`` | work done by the force, cumulated from ``t0`` |
+| ``external_work`` | work done by the force and the weight of the point masses, cumulated from ``t0`` |
 | ``damping_work`` | energy dissipated by $\zeta$, cumulated from ``t0``, never negative |
 
 The works add, at each step, the force the step uses times the displacement

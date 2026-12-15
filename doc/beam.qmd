@@ -486,6 +486,24 @@ The works are cumulated from ``t0``, where they are zero, and
 
 is constant in time.
 
+Point masses, e.g. stockbridge dampers taken without their dynamics, are
+given to [](`~slenderpy.beam.dynamic.solve_dynamic`) as ``point_masses``, a
+[](`~slenderpy.components.PointMasses`) of masses (kg) at positions (m, in
+$[0, L]$). Each mass is spread on the two nodes around it in proportion to
+the distance, and adds ``mass / ds`` to the mass per unit length of their
+rows, which is then not uniform. Their weight is applied when ``force`` holds
+a [](`~slenderpy.force.core.Gravity`), with the same factor: once for
+``Gravity``, twice for ``2 * Gravity``, not at all without one. A plain
+function cannot be inspected, so it gets no weight for the masses. The masses
+are not damped by $\zeta$. They are included in ``kinetic_energy``, in the
+inertia work of ``numerical_work`` and, through their weight, in
+``external_work``, so the balance above still holds. A mass on a support is
+not felt, the support rows prescribing the motion.
+
+The mass only enters the diagonal mass matrix of the step, so a non-uniform
+mass costs no more than a uniform one: on the 440 m span, ``ns = 441``, the
+timings with and without point masses are within the run-to-run noise.
+
 ``numerical_work`` has no continuous counterpart: it measures what the time
 scheme removes, and falls quickly as the step resolves the motion. On the
 440 m span below (clamped, initial shape $\sin^3$, half of whose energy lies

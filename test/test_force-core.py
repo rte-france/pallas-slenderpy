@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from slenderpy._constant import _GRAVITY
-from slenderpy.force.core import ForceSum, Gravity, PointExcitation
+from slenderpy.force.core import ForceSum, Gravity, PointExcitation, gravity_factor
 
 X = np.linspace(0.0, 10.0, 11)
 
@@ -160,3 +160,30 @@ def test_point_excitation_past_the_span_raises():
 def test_point_excitation_at_the_span_end_is_accepted():
     _, fz = _call(PointExcitation(frequency=1.0, amplitude=1.0, position=10.0), t=0.1)
     assert np.count_nonzero(fz) == 1
+
+
+@pytest.mark.parametrize(
+    "force, expected",
+    [
+        (Gravity(1.0), 1.0),
+        (Gravity(1.0) + Gravity(2.0), 2.0),
+        (0.5 * Gravity(1.0), 0.5),
+        ((3.0, 2.0) * Gravity(1.0), 2.0),
+        (2.0 * (Gravity(1.0) + PointExcitation(1.0, 1.0, 1.0)), 2.0),
+        (PointExcitation(1.0, 1.0, 1.0), 0.0),
+        (lambda x, t, y, z, vy, vz: (0.0, -9.81), 0.0),
+        (None, 0.0),
+    ],
+    ids=[
+        "gravity",
+        "sum",
+        "scaled",
+        "per component",
+        "scaled sum",
+        "other",
+        "function",
+        "none",
+    ],
+)
+def test_gravity_factor(force, expected):
+    assert gravity_factor(force) == expected

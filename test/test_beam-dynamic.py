@@ -9,6 +9,7 @@ import matplotlib.animation as animation
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from scipy.optimize import brentq
 
 from slenderpy import simulation
 from slenderpy._constant import _GRAVITY
@@ -21,7 +22,7 @@ from slenderpy.beam.dynamic import (
 )
 from slenderpy.beam.static import shape
 from slenderpy.boundary_condition import BoundaryCondition, clamped, hinged
-from slenderpy.components import Conductor, Span
+from slenderpy.components import Conductor, PointMasses, Span
 from slenderpy.force.core import Gravity, PointExcitation
 
 CONDUCTOR = Conductor(
@@ -1356,3 +1357,208 @@ def test_resolved_mode_damping_matches_the_scheme_analysis(alpha_m, alpha_f, exp
     )
     damping = -np.log(energy[-1] / energy[0]) / (2.0 * omega * periods / f)
     assert damping == pytest.approx(expected, rel=5e-2, abs=1e-8)
+
+
+# --------------------------------------------------------------------------
+# point masses
+# --------------------------------------------------------------------------
+
+
+def _free_mid_span(ns, point_masses, initial_position=None, periods=2.0):
+    """Mid-span position of the free vibration of SPAN with point masses."""
+    f0 = 0.5 / SPAN.length * np.sqrt(SPAN.tension / CONDUCTOR.mass)
+    x = np.linspace(0.0, SPAN.length, ns)
+    if initial_position is None:
+        initial_position = 0.5 * np.sin(np.pi * x / SPAN.length)
+    parameters = simulation.Parameters(
+        ns=ns,
+        tf=periods / f0,
+        dt=1.0 / (f0 * 400),
+        dr=1.0 / (f0 * 400),
+        los=[0.5],
+    )
+    res = solve_dynamic(
+        CONDUCTOR,
+        SPAN,
+        parameters,
+        initial_position=initial_position,
+        point_masses=point_masses,
+    )
+    return np.array(res.lot()), res["z"].values[:, 0]
+
+
+def _initial_shape(force, point_masses, los, ei=None):
+    """Default initial position of the constant model, at ``los``."""
+    parameters = simulation.Parameters(ns=441, tf=0.03, dt=0.01, dr=0.01, los=los)
+    res = solve_dynamic(
+        CONDUCTOR, SPAN, parameters, ei=ei, force=force, point_masses=point_masses
+    )
+    return res["z"].values[0]
+
+
+def test_null_point_masses():
+    masses = PointMasses((45.6, 1.2, 300.12), (0.0, 0.0, 0.0))
+    _, plain = _free_mid_span(201, None)
+    _, null = _free_mid_span(201, masses)
+    np.testing.assert_array_equal(null, plain)
+
+
+def test_point_masses_past_the_span_raise():
+    parameters = simulation.Parameters(ns=51, tf=0.01, dt=0.001, dr=0.001)
+    masses = PointMasses((SPAN.length + 1.0,), (1.0,))
+    with pytest.raises(ValueError, match="past the span end"):
+        solve_dynamic(CONDUCTOR, SPAN, parameters, point_masses=masses)
+
+
+def test_point_masses_on_a_support_do_nothing():
+    """The support rows prescribe the motion: a mass there is not felt."""
+    _, plain = _free_mid_span(201, None)
+    _, on_supports = _free_mid_span(201, PointMasses((0.0, SPAN.length), (50.0, 50.0)))
+    # up to round-off: the factorisation sees a different diagonal
+    np.testing.assert_allclose(on_supports, plain, rtol=0.0, atol=1e-12)
+
+
+def test_point_mass_between_two_nodes_is_split():
+    """A mass between two nodes is the two shares on the nodes."""
+    ns = 201
+    ds = SPAN.length / (ns - 1)
+    _, between = _free_mid_span(ns, PointMasses((50.25 * ds,), (40.0,)))
+    _, on_nodes = _free_mid_span(ns, PointMasses((50 * ds, 51 * ds), (30.0, 10.0)))
+    np.testing.assert_allclose(between, on_nodes, rtol=0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize("zeta", [0.0, 1.0])
+@pytest.mark.parametrize("model, approx", CASES)
+def test_point_masses_static_fixed(model, approx, zeta):
+    """The static shape under the weight of beam and masses is a fixed point.
+
+    The weight of the masses comes with the Gravity of the force.
+    """
+    parameters = simulation.Parameters(ns=441, t0=0.0, tf=0.5, dt=0.005, dr=0.05)
+    res = solve_dynamic(
+        CONDUCTOR,
+        SPAN,
+        parameters,
+        model=model,
+        approx_curvature=approx,
+        force=_gravity(CONDUCTOR),
+        point_masses=PointMasses((52.3,), (4.2,)),
+        zeta=zeta,
+    )
+    y = res["z"].values
+    v = res["vz"].values
+    assert np.all(np.isfinite(y))
+    drift = np.abs(y - y[0, :]).max()
+    assert drift < 1e-9 * np.abs(y[0, :]).max(), drift
+    assert np.abs(v).max() < 1e-7, np.abs(v).max()
+
+
+def test_point_mass_sag_of_a_taut_string():
+    """A point weight ``M g`` at ``a`` lowers a taut string by ``M g a b / (T L)``.
+
+    The constant model is linear, so the sag of the mass alone is the
+    difference of the shapes with and without it; the bending stiffness
+    ``ei_min`` changes it by about 1e-4 on this span.
+    """
+    position, mass = 110.0, 20.0
+    los = [position / SPAN.length]
+    masses = PointMasses((position,), (mass,))
+    gravity = _gravity(CONDUCTOR)
+    with_mass = _initial_shape(gravity, masses, los, ei=CONDUCTOR.ei_min)
+    without = _initial_shape(gravity, None, los, ei=CONDUCTOR.ei_min)
+    expected = (
+        -mass
+        * _GRAVITY
+        * position
+        * (SPAN.length - position)
+        / (SPAN.tension * SPAN.length)
+    )
+    assert with_mass[0] - without[0] == pytest.approx(expected, rel=1e-3)
+
+
+def test_point_masses_weigh_with_the_gravity_of_the_force():
+    """Twice the gravity, twice the weight; a plain function, no weight."""
+    los = [0.25]
+    masses = PointMasses((110.0,), (20.0,))
+    gravity = _gravity(CONDUCTOR)
+
+    def sag(force):
+        return (
+            _initial_shape(force, masses, los)[0] - _initial_shape(force, None, los)[0]
+        )
+
+    assert sag(2.0 * gravity) == pytest.approx(2.0 * sag(gravity), rel=1e-9)
+
+    def plain_gravity(x, t, y, z, vy, vz):
+        return gravity(x, t, y, z, vy, vz)
+
+    assert sag(plain_gravity) == 0.0
+
+
+def test_point_mass_frequency_of_a_taut_string():
+    """First mode of a taut string with a point mass at mid-span.
+
+    With ``k`` the wave number of the mode, the jump of the slope at the mass
+    gives ``tan(k*L/2) = 2*m / (M*k)``, ``m`` the mass per unit length and
+    ``M`` the point mass. 50 kg lowers the frequency by about 3 %; the bending
+    stiffness changes it by about 1e-6 on this span.
+    """
+    point_mass = 50.0
+    length, m = SPAN.length, CONDUCTOR.mass
+    u = brentq(
+        lambda u: np.tan(u) - m * length / (point_mass * u), 1e-6, 0.5 * np.pi - 1e-6
+    )
+    k = 2.0 * u / length
+    expected = k * np.sqrt(SPAN.tension / m) / (2.0 * np.pi)
+
+    ns = 441
+    x = np.linspace(0.0, length, ns)
+    # the exact mode shape, so that the other modes are hardly excited
+    mode = 0.5 * np.sin(k * np.minimum(x, length - x))
+    masses = PointMasses((0.5 * length,), (point_mass,))
+    t, z = _free_mid_span(ns, masses, mode, periods=4.0)
+    # zero crossings, by linear interpolation
+    i = np.nonzero(np.sign(z[:-1]) != np.sign(z[1:]))[0]
+    crossings = t[i] - z[i] * (t[i + 1] - t[i]) / (z[i + 1] - z[i])
+    frequency = 0.5 / np.mean(np.diff(crossings))
+
+    f0 = 0.5 / length * np.sqrt(SPAN.tension / m)
+    assert expected < 0.98 * f0
+    assert frequency == pytest.approx(expected, rel=1e-3)
+
+
+@pytest.mark.parametrize("bc", [hinged(), clamped()], ids=["hinged", "clamped"])
+@pytest.mark.parametrize("model, approx", CASES)
+def test_point_masses_keep_the_energy_balance(model, approx, bc):
+    """The masses enter the kinetic energy, the inertia work and the weight.
+
+    One mass is on the first inner node, next to the support rows.
+    """
+    excitation = PointExcitation(
+        frequency=_line_frequency(), amplitude=100.0, position=0.3 * LINE[0]
+    )
+    res = solve_dynamic(
+        CONDUCTOR,
+        _line_span(bc),
+        _line_parameters(101, periods=1.0),
+        model=model,
+        approx_curvature=approx,
+        force=_gravity(CONDUCTOR) + excitation,
+        point_masses=PointMasses((LINE[0] / 100, 100.0, 301.3), (3.0, 5.0, 2.0)),
+        zeta=0.02,
+        tol=1e-10,
+        energy=True,
+    )
+    assert _drift(res) <= 1e-8 * _energy_scale(res)
+
+
+def test_point_masses_do_not_depend_on_the_grid():
+    """A point mass (kg) gives the same motion whatever the space step.
+
+    50 kg at mid-span lowers the first frequency of the 440 m span by about 3%;
+    counted per unit length without the half-cell, it would weigh twice as much
+    at ds = 2 m as at ds = 1 m.
+    """
+    masses = PointMasses((0.5 * SPAN.length,), (50.0,))
+    mid = {ns: _free_mid_span(ns, masses)[1] for ns in (221, 441)}
+    assert np.abs(mid[221] - mid[441]).max() < 1e-2 * 0.5

@@ -14,4 +14,5 @@ floatArray = NDArray[floatLike]
 floatArrayLike = Union[floatLike, floatArray]
 
 from slenderpy.components import Conductor as Conductor  # noqa: E402
+from slenderpy.components import PointMasses as PointMasses  # noqa: E402
 from slenderpy.components import Span as Span  # noqa: E402

@@ -87,11 +87,12 @@ quartodoc:
         - beam.dynamic
         - beam.jumper
     - title: Forces
-      desc: The force interface, gravity, point excitation, air, wind and drag.
+      desc: The force interface, gravity, point excitation, air, wind, drag and shakers.
       contents:
         - force.core
         - force.air
         - force.wind
+        - force.shaker
     - title: Fatigue
       desc: Rainflow cycle counting of simulation results.
       contents:
