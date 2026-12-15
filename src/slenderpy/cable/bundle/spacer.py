@@ -19,6 +19,7 @@ two-sub-conductor case (single edge between cables ``0`` and ``1``).
 """
 from dataclasses import dataclass
 from dataclasses import field
+import numpy as np
 from typing import Tuple
 
 
@@ -53,18 +54,32 @@ class SpacerEdge:
         Translational stiffness (N/m), in the normal direction.
     c_b : float
         Translational damping (N.s/m), in the normal direction.
-    j_t : float
-        Angular stiffness of the restoring moment about vertical direction, in N/rad.
-    j_b : float
-        Angular stiffness of the restoring moment about binormal direction, in N/rad.
-    delta_n, delta_b : float
+    m: float
+        Mass of the spacer (kg).
+    is_2d: bool, optional
+        Inicates if the SpacerEdge is 2D or not.
+        Default is False.
+    delta_n, delta_b : float, optional
         Rest offset (m) between sub-conductor i and sub-conductor j in the
         normal and binormal directions. For most bundles the static
         equilibrium catenaries already encode the geometric offset, so the
         common case is delta_n = delta_b = 0 (the spacer exerts no force at
         rest because the state is the offset from static equilibrium).
-    is_2d: bool
-        Inicates if the SpacerEdge is 2D or not.
+        Default is 0.
+    j_t : float, optional
+        Angular stiffness of the restoring moment about vertical direction, in N/rad.
+        Default is 0.
+    j_b : float, optional
+        Angular stiffness of the restoring moment about binormal direction, in N/rad.
+        Default is 0.
+    width: float, optional
+        Spacer width (direction of the cable).
+        Default is 0.
+    l0: float, optional
+        Spacer length.
+        Default is 1.0.
+
+    
     """
 
     i: int
@@ -73,6 +88,7 @@ class SpacerEdge:
     c_n: float
     k_b: float
     c_b: float
+    m: float
     is_2d: bool = False
     delta_n: float = 0.0
     delta_b: float = 0.0
@@ -110,7 +126,16 @@ class SpacerEdge:
         if self.width < 0.0:
             raise ValueError("SpacerEdge width must be non-negative")
 
-
+    def calc_delta(self, cables, s, s_spacer):
+        if cables[0].length != cables[1].length:
+            idx = int(np.argmin(np.abs(s - s_spacer)))
+            sag_0 = cables[0].static_shape(s)[idx]
+            sag_1 = cables[1].static_shape(s)[idx]
+            d_sag = sag_1 - sag_0
+            delta_b = self.l0 - np.sqrt(self.l0**2 - d_sag**2)
+            delta_n = d_sag
+            object.__setattr__(self, 'delta_n', delta_n)
+            object.__setattr__(self, 'delta_b', delta_b)
 
 
 @dataclass(frozen=True)
@@ -159,7 +184,7 @@ class Spacer:
    
 
 
-def twin_spacer(s: float, k_n: float, c_n: float, k_b: float, c_b: float, is_2d: bool,
+def twin_spacer(s: float, k_n: float, c_n: float, k_b: float, c_b: float, m: float, is_2d: bool,
                 delta_n: float, delta_b: float, j_b = 0.0, j_t = 0.0, width = 0.0, l0 = 0.0 ) -> Spacer:
     """Build the common two-sub-conductor spacer (edge 0-1, zero rest offset).
 
@@ -177,6 +202,8 @@ def twin_spacer(s: float, k_n: float, c_n: float, k_b: float, c_b: float, is_2d:
         Translational stiffness (N/m), in the normal direction.
     c_b : float
         Translational damping (N.s/m), in the normal direction.
+    m: float
+        Mass of the spacer (kg).
     j_t : float
         Angular stiffness of the restoring moment about vertical direction, in N/rad.
     j_b : float
@@ -196,6 +223,6 @@ def twin_spacer(s: float, k_n: float, c_n: float, k_b: float, c_b: float, is_2d:
     
     """
 
-    return Spacer(s=s, edges=(SpacerEdge(i=0, j=1, k_n=k_n, c_n=c_n, k_b=k_b, c_b=c_b, 
+    return Spacer(s=s, edges=(SpacerEdge(i=0, j=1, k_n=k_n, c_n=c_n, k_b=k_b, c_b=c_b, m = m, 
                   is_2d = is_2d, delta_n = delta_n, delta_b = delta_b, j_b = j_b, j_t = j_t, width = width, l0 = l0), ), 
                   is_2d = is_2d, width = width)
