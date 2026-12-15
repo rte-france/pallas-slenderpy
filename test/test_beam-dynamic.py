@@ -41,6 +41,8 @@ CASES = [
     (BendingModel.CONSTANT, False),
     (BendingModel.VARYING, True),
     (BendingModel.VARYING, False),
+    (BendingModel.BILINEAR, True),
+    (BendingModel.BILINEAR, False),
 ]
 
 
@@ -983,7 +985,7 @@ def test_converging_in_time():
             )
 
 
-@pytest.mark.parametrize("model", [BendingModel.CONSTANT, BendingModel.VARYING])
+@pytest.mark.parametrize("model", list(BendingModel))
 def test_fine_grid_converges(model):
     """1 cm steps on a 10 m span: the step residual sits at its round-off floor.
 

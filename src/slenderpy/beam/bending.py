@@ -1,8 +1,9 @@
 """Bending-moment law of a beam, as an operator on the curvature.
 
-Two models share the same interface: a constant bending stiffness, and the
+Three models share the same interface: a constant bending stiffness, the
 Bouc-Wen envelope whose tangent stiffness falls from ``ei_max`` at rest to
-``ei_min`` once the curvature exceeds a critical value. Both expose
+``ei_min`` once the curvature exceeds a critical value, and its bilinear limit,
+whose tangent drops from ``ei_max`` to ``ei_min`` at that value. All expose
 [](`~slenderpy.beam.bending.Bending.moment`) and [](`~slenderpy.beam.bending.Bending.tangent`), the latter being the
 ``dM/dcurvature`` the Newton iterations of the static solver need, plus the
 ``Bending.ei_linear`` the linear part of the scheme is assembled with. Use
@@ -13,8 +14,8 @@ curvature alone, which is what a static solve needs. A time-domain solve uses
 the second group -- [](`~slenderpy.beam.bending.Bending.dynamic_moment`),
 [](`~slenderpy.beam.bending.Bending.update_eta`), [](`~slenderpy.beam.bending.Bending.dynamic_tangent`) and
 [](`~slenderpy.beam.bending.Bending.initial_eta`) -- where the Bouc-Wen hysteresis is carried by a
-state variable ``eta`` bounded by 1 rather than by the curvature history. The
-constant law implements that group trivially, with no state, so a solver can
+state variable ``eta`` bounded by 1 rather than by the curvature history (the
+bilinear law shares that state variable). The constant law implements that group trivially, with no state, so a solver can
 drive either model through the same calls.
 """
 
@@ -33,6 +34,7 @@ class BendingModel(str, Enum):
 
     CONSTANT = "constant"
     VARYING = "varying"
+    BILINEAR = "bilinear"
 
 
 class Bending(ABC):
@@ -62,13 +64,19 @@ class Bending(ABC):
         self.ei_linear = ei_linear
 
     @abstractmethod
-    def moment(self, curvature: np.ndarray) -> np.ndarray:
+    def moment(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Bending moment at the given curvature.
 
         Parameters
         ----------
         curvature : np.ndarray
             Curvature, of any shape.
+        branch : np.ndarray or None, optional
+            Branch to evaluate the law on, from
+            [](`~slenderpy.beam.bending.Bending.static_branch`). Default the
+            branch of ``curvature`` itself.
 
         Returns
         -------
@@ -77,19 +85,45 @@ class Bending(ABC):
         """
 
     @abstractmethod
-    def tangent(self, curvature: np.ndarray) -> np.ndarray:
+    def tangent(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Tangent stiffness ``dM/dcurvature`` at the given curvature.
 
         Parameters
         ----------
         curvature : np.ndarray
             Curvature, of any shape.
+        branch : np.ndarray or None, optional
+            Branch to evaluate the law on, from
+            [](`~slenderpy.beam.bending.Bending.static_branch`). Default the
+            branch of ``curvature`` itself.
 
         Returns
         -------
         np.ndarray
             Tangent stiffness, with the shape of ``curvature``.
         """
+
+    def static_branch(self, moment: np.ndarray) -> np.ndarray:
+        """Branch of the static law that carries the given moment, at each node.
+
+        A static solver freezes the branch over a Newton step. A single branch
+        by default, for a law smooth in the curvature.
+
+        Parameters
+        ----------
+        moment : np.ndarray
+            Bending moment, of any shape.
+
+        Returns
+        -------
+        np.ndarray
+            Branch index of each node, for
+            [](`~slenderpy.beam.bending.Bending.moment`) and
+            [](`~slenderpy.beam.bending.Bending.tangent`).
+        """
+        return np.zeros_like(moment)
 
     @abstractmethod
     def dynamic_moment(self, curvature: np.ndarray, eta: np.ndarray) -> np.ndarray:
@@ -215,11 +249,15 @@ class ConstantBending(Bending):
 
         super().__init__(ei)
 
-    def moment(self, curvature: np.ndarray) -> np.ndarray:
+    def moment(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Bending moment at the given curvature."""
         return self.ei_linear * curvature
 
-    def tangent(self, curvature: np.ndarray) -> np.ndarray:
+    def tangent(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Tangent stiffness, ``ei`` everywhere."""
         return self.ei_linear * np.ones_like(curvature)
 
@@ -300,7 +338,9 @@ class VaryingBending(Bending):
         self.chi_bar = (1.0 - ei_min / ei_max) * chi0
         self.plateau = (ei_max - ei_min) * chi0
 
-    def moment(self, curvature: np.ndarray) -> np.ndarray:
+    def moment(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Bending moment at the given curvature."""
         c = np.abs(curvature)
         return (
@@ -309,7 +349,9 @@ class VaryingBending(Bending):
             * np.sign(curvature)
         )
 
-    def tangent(self, curvature: np.ndarray) -> np.ndarray:
+    def tangent(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Tangent stiffness ``dM/dcurvature``, an even function of the curvature."""
         c = np.abs(curvature)
         return self.ei_min + (
@@ -377,6 +419,169 @@ class VaryingBending(Bending):
         return (np.asarray(moment) - self.ei_min * curvature) / self.plateau
 
 
+class BilinearBending(Bending):
+    """Two-slope law, stiff within ``chi0`` of a reversal and soft beyond.
+
+    The ``n -> inf`` limit of the Bouc-Wen law of
+    [](`~slenderpy.beam.bending.VaryingBending`), i.e. an elastic-perfectly
+    plastic law with kinematic hardening: the same state variable ``eta``
+    bounded by 1 and the same moment ``M = ei_min*chi + plateau*eta``, with the
+    smooth envelope replaced by two straight segments. The static envelope,
+    i.e. virgin loading away from zero curvature, is ``M = ei_max * chi`` up to
+    ``chi0`` and continues with the slope ``ei_min`` past it, so the moment is
+    continuous at ``chi0`` and the tangent jumps from ``ei_max`` down to
+    ``ei_min`` there. The time-domain law carries the same two slopes on a
+    hysteresis loop whose stiff branch spans ``2 * chi0``: on a reversal the
+    tangent returns to ``ei_max`` and stays there until ``eta`` saturates
+    again. The whole hysteresis reduces to clipping ``eta`` to ``[-1, 1]``.
+
+    Parameters
+    ----------
+    ei_min : float
+        Bending stiffness of the fully softened conductor (N.m^2).
+    ei_max : float
+        Bending stiffness at rest (N.m^2), strictly greater than ``ei_min``.
+    chi0 : float
+        Critical curvature (1/m), strictly positive. Half-width of the stiff
+        branch, and the elastic limit of the static envelope.
+
+    Attributes
+    ----------
+    plateau : float
+        ``(ei_max - ei_min) * chi0``, the saturated hysteretic moment, i.e. the
+        largest value the ``eta`` term of
+        [](`~slenderpy.beam.bending.BilinearBending.dynamic_moment`) can reach.
+
+    Raises
+    ------
+    ValueError
+        If the stiffnesses are not ordered ``0 < ei_min < ei_max``, or if
+        ``chi0`` is not strictly positive.
+    """
+
+    hysteretic = True
+
+    def __init__(self, ei_min: float, ei_max: float, chi0: float) -> None:
+        if not 0.0 < ei_min < ei_max:
+            raise ValueError(
+                f"bilinear model requires 0 < ei_min < ei_max, got "
+                f"ei_min={ei_min} and ei_max={ei_max}"
+            )
+        if not chi0 > 0.0:
+            raise ValueError(f"chi0 must be > 0, got {chi0}")
+
+        super().__init__(ei_min)
+        self.ei_min = ei_min
+        self.ei_max = ei_max
+        self.chi0 = chi0
+        self.plateau = (ei_max - ei_min) * chi0
+
+    def moment(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Bending moment at the given curvature.
+
+        This is [](`~slenderpy.beam.bending.BilinearBending.dynamic_moment`)
+        evaluated on the virgin-loading state
+        ``eta = clip(curvature / chi0, -1, 1)``, so envelope and time-domain
+        path agree by construction as long as the loading stays monotonic. With
+        a given ``branch``, the straight line of that segment is evaluated, also
+        beyond its ends.
+        """
+        eta = curvature / self.chi0
+        if branch is None:
+            eta = np.clip(eta, -1.0, 1.0)
+        else:
+            eta = np.where(branch == 0.0, eta, branch)
+        return self.ei_min * curvature + self.plateau * eta
+
+    def tangent(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Tangent stiffness ``dM/dcurvature``, ``ei_max`` or ``ei_min``.
+
+        Discontinuous at ``+/- chi0``, where the soft branch is taken.
+        """
+        if branch is None:
+            stiff = np.abs(curvature) < self.chi0
+        else:
+            stiff = branch == 0.0
+        return np.where(stiff, self.ei_max, self.ei_min)
+
+    def static_branch(self, moment: np.ndarray) -> np.ndarray:
+        """``0`` on the stiff segment, ``+/- 1`` on the soft ones.
+
+        The segments meet at ``|moment| = ei_max * chi0``. Near the kink the
+        moment tells them apart better than the curvature, which varies
+        ``ei_max / ei_min`` times faster on the soft side.
+        """
+        return np.where(np.abs(moment) < self.ei_max * self.chi0, 0.0, np.sign(moment))
+
+    def dynamic_moment(self, curvature: np.ndarray, eta: np.ndarray) -> np.ndarray:
+        """Bending moment of the time-domain law.
+
+        Linear in the curvature, with the whole hysteresis carried by ``eta``,
+        exactly as in the Bouc-Wen model.
+        """
+        return self.ei_min * curvature + self.plateau * eta
+
+    def branch(self, eta_old: np.ndarray, dchi: np.ndarray) -> np.ndarray:
+        """``0`` on the stiff branch, ``+/- 1`` where the step ends saturated.
+
+        The step is saturated where the unclipped ``eta_old + dchi / chi0``
+        reaches ``+/- 1``; the branch index is then the value ``eta`` sticks to.
+        """
+        eta_trial = eta_old + dchi / self.chi0
+        return np.where(np.abs(eta_trial) >= 1.0, np.sign(eta_trial), 0.0)
+
+    def update_eta(
+        self, eta_old: np.ndarray, dchi: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Advance the hysteresis variable over one time step.
+
+        The stiff branch integrates ``chi0 * d(eta) = d(chi)`` until ``eta``
+        reaches ``+/- 1``, where it sticks: the return mapping is a plain clip.
+        ``eta`` therefore stays bounded by 1 whatever the step size, and a
+        reversal of ``dchi`` immediately puts the state back on the stiff
+        branch, for a range of ``2 * chi0``. With a given ``branch`` (frozen by a
+        solver) the expression of that branch is evaluated, unclipped on the
+        stiff one; it equals the law wherever the branch is the one of
+        [](`~slenderpy.beam.bending.BilinearBending.branch`).
+        """
+        if branch is None:
+            branch = self.branch(eta_old, dchi)
+        return np.where(branch == 0.0, eta_old + dchi / self.chi0, branch)
+
+    def dynamic_tangent(
+        self, eta: np.ndarray, dchi: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Tangent stiffness of the time-domain law over the step.
+
+        ``ei_min`` on a saturated branch, ``ei_max`` on the stiff one. Without a
+        given ``branch``, the step is saturated where it ends at ``|eta| = 1``
+        and still loads in the sign of ``eta``. This is the tangent consistent
+        with the state at the end of the step, which is what the Newton
+        iterations need; over a step that saturates part-way it differs from the
+        secant stiffness of the step.
+        """
+        if branch is None:
+            saturated = (np.abs(eta) >= 1.0) & (dchi * eta > 0.0)
+        else:
+            saturated = branch != 0.0
+        return np.where(saturated, self.ei_min, self.ei_max)
+
+    def initial_eta(self, moment: np.ndarray, curvature: np.ndarray) -> np.ndarray:
+        """Hysteresis variable matching an initial moment and curvature.
+
+        Inverse of [](`~slenderpy.beam.bending.BilinearBending.dynamic_moment`)
+        in ``eta``, clipped so that a moment beyond the envelope starts from the
+        saturated branch rather than from an unreachable state.
+        """
+        return np.clip(
+            (np.asarray(moment) - self.ei_min * curvature) / self.plateau, -1.0, 1.0
+        )
+
+
 def create(
     conductor: Conductor,
     span: Span,
@@ -392,10 +597,10 @@ def create(
         ``model``.
     span : Span
         Span geometry; ``tension`` sets the reference curvature of the varying
-        model, ``chi0 = beta_flexion * tension``.
+        and bilinear models, ``chi0 = beta_flexion * tension``.
     model : BendingModel, optional
-        ``CONSTANT`` or ``VARYING``; accepts the enum member or its string value.
-        Default ``CONSTANT``.
+        ``CONSTANT``, ``VARYING`` or ``BILINEAR``; accepts the enum member or its
+        string value. Default ``CONSTANT``.
     ei : float or None, optional
         Constant model only: overrides the bending stiffness. When ``None``
         (default), ``conductor.ei_max`` is used.
@@ -409,7 +614,8 @@ def create(
     ------
     ValueError
         If the stiffness parameters required by ``model`` are not set, or if
-        ``ei`` is given for the varying model, where it has no meaning.
+        ``ei`` is given for a model other than the constant one, where it has
+        no meaning.
     """
     model = BendingModel(model)
 
@@ -423,8 +629,8 @@ def create(
 
     if ei is not None:
         raise ValueError(
-            "`ei` only applies to the constant model; the varying model reads "
-            "ei_min and ei_max from the conductor"
+            f"`ei` only applies to the constant model; the {model.value} model "
+            "reads ei_min and ei_max from the conductor"
         )
     if (
         conductor.ei_min is None
@@ -432,10 +638,14 @@ def create(
         or conductor.beta_flexion is None
     ):
         raise ValueError(
-            "varying model requires conductor.ei_min, ei_max and beta_flexion to be set"
+            f"{model.value} model requires conductor.ei_min, ei_max and "
+            "beta_flexion to be set"
         )
 
     # the reference curvature depends on the span tension
     chi0 = conductor.beta_flexion * span.tension
+
+    if model is BendingModel.BILINEAR:
+        return BilinearBending(conductor.ei_min, conductor.ei_max, chi0)
 
     return VaryingBending(conductor.ei_min, conductor.ei_max, chi0)

@@ -78,13 +78,14 @@ quartodoc:
         - cable.dynamic
         - cable.frequency
     - title: Beam
-      desc: Bending laws, curvature, static shape, frequencies and dynamics.
+      desc: Bending laws, curvature, static shape, frequencies, dynamics and jumpers.
       contents:
         - beam.bending
         - beam.curvature
         - beam.static.shape
         - beam.static.frequency
         - beam.dynamic
+        - beam.jumper
     - title: Forces
       desc: The force interface, gravity, point excitation, air, wind, drag and shakers.
       contents:

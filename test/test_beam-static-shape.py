@@ -271,6 +271,7 @@ def test_bending_model_is_reexported():
         (BendingModel.CONSTANT, 2155.07),
         (BendingModel.CONSTANT, 28.28),
         ("varying", None),
+        ("bilinear", None),
     ],
 )
 def test_fine_grid_converges(model, ei):
@@ -294,6 +295,33 @@ def test_fine_grid_converges(model, ei):
     assert np.all(np.isfinite(y))
     # same sag as a coarse grid that converges without the floor
     assert y.min() == pytest.approx(coarse.min(), rel=1e-2)
+
+
+@pytest.mark.parametrize("approx_curvature", [True, False])
+def test_bilinear_converges_in_a_few_iterations_on_any_grid(approx_curvature):
+    """The kink of the law must not make the iterations depend on the grid."""
+    conductor = Conductor(
+        mass=1.57,
+        diameter=31.1e-3,
+        ei_min=28.28,
+        ei_max=2155.07,
+        beta_flexion=6.437693e-07,
+    )
+    span = Span(length=10.0, tension=500.0, boundary_conditions=clamped())
+    shapes = []
+    for n in (101, 501, 1001, 2001):
+        y = solve(
+            conductor,
+            span,
+            np.full(n, -9.81 * conductor.mass),
+            n,
+            model="bilinear",
+            approx_curvature=approx_curvature,
+            max_iter=6,
+        )
+        assert np.all(np.isfinite(y)), n
+        shapes.append(y.min())
+    assert shapes[:-1] == pytest.approx([shapes[-1]] * 3, rel=1e-2)
 
 
 def test_order_2_boundary_conditions_raise():
