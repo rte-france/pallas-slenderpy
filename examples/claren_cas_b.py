@@ -38,9 +38,9 @@ def run() -> None:
     bundle = Bundle(
         cables=[cable, cable],
         spacers=[
-        twin_spacer(s=15.0/46.52, k_n=5*9.81*1000, c_n=106.0, k_b=0.0, c_b=0.0,
+        twin_spacer(s=15.0/46.52, k_n=5*9.81*1000, c_n=106.0, k_b=0.0, c_b=0.0, m=0.0,
                     is_2d=True, delta_n=0.0, delta_b=0.0, j_b=362.8, j_t=0.0, width=0.0325, l0=0.4),
-        twin_spacer(s=31.0/46.52, k_n=5*9.81*1000, c_n=106.0, k_b=0.0, c_b=0.0,
+        twin_spacer(s=31.0/46.52, k_n=5*9.81*1000, c_n=106.0, k_b=0.0, c_b=0.0, m=0.0,
                     is_2d=True, delta_n=0.0, delta_b=0.0, j_b=362.8, j_t=0.0, width=0.0325, l0=0.4),],
         geometry=geometry,)
 
