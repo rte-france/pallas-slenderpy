@@ -9,8 +9,9 @@ as a third beam ``b`` attached to the two spans ``l`` and ``r``:
   at ``xc = offset - L_b/2`` (on ``l``) and ``xd = offset + L_b/2`` (on ``r``);
 - kinematic coupling: the value and the centred slope of each end of ``b``
   equal those of ``l`` / ``r`` linearly interpolated at the attachment point;
-- force coupling: the shear of ``b`` at its supports is transferred to ``l``
-  and ``r`` at the two nodes surrounding the attachment point.
+- force coupling: the shear and the bending moment of ``b`` at its supports are
+  transferred to ``l`` and ``r`` at the nodes the kinematic coupling reads, with
+  the same weights, so that the junction neither creates nor dissipates energy.
 
 The jumper is clamped on the spans: its boundary rows are replaced by the
 kinematic coupling, so its own boundary-condition values are not used, but
@@ -177,7 +178,8 @@ def _build_coupling_matrices(
     ns: dict[str, int],
     ds: dict[str, float],
     cable_center_offset: float,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Coupling blocks ``L, R`` (kinematic), ``d1_l, d1_r`` (shear), ``m_l, m_r`` (moment)."""
     n_l = ns["l"]
     ds_l, ds_r, ds_b = ds["l"], ds["r"], ds["b"]
 
@@ -205,6 +207,11 @@ def _build_coupling_matrices(
             "the left attachment point of the jumper cannot be on either of the "
             "last two nodes of the left span; increase ns['l']"
         )
+    if xc_id < 3:
+        raise ValueError(
+            "the left attachment point of the jumper is too close to the far "
+            "support of the left span; increase ns['l']"
+        )
 
     xd_id_real = xd / ds_r
     xd_id = int(np.floor(xd_id_real))
@@ -214,6 +221,11 @@ def _build_coupling_matrices(
         raise ValueError(
             "the right attachment point of the jumper cannot be on either of the "
             "first two nodes of the right span; increase ns['r']"
+        )
+    if xd_id > ns["r"] - 4:
+        raise ValueError(
+            "the right attachment point of the jumper is too close to the far "
+            "support of the right span; increase ns['r']"
         )
 
     # on the extended grids: span node i is node i + 1, and the supports of
@@ -249,7 +261,14 @@ def _build_coupling_matrices(
     d1_r[k, -3:-1] = (1.0 - t_r) * V_r
     d1_r[k + 1, -3:-1] = t_r * V_r
 
-    return L, R, d1_l, d1_r
+    # end moment of the jumper: the adjoint of the slope rows, so that its work
+    # on the slope of l and r is the one b receives at its supports
+    m_l = np.zeros_like(d1_l)
+    m_r = np.zeros_like(d1_r)
+    m_l[:, 1] = L[1] / ds_l
+    m_r[:, -2] = -R[-2] / ds_r
+
+    return L, R, d1_l, d1_r, m_l, m_r
 
 
 @dataclass
@@ -261,11 +280,14 @@ class _CoupledOperators:
     bending moment; for a constant law with the approximate curvature
     ``shear @ M`` reduces to ``bending(ei) @ y``. ``rhs_bc`` is the right-hand
     side of the boundary rows, zero for b, whose ends are positioned by the
-    coupling rows rather than by its own condition values.
+    coupling rows rather than by its own condition values. ``D1_lbr`` transfers
+    the shear of b to l and r, its tension part included, and ``moment_lbr`` its
+    end moments.
     """
 
     D4: dict[str, sp.sparse.spmatrix]
     D1_lbr: sp.sparse.csr_matrix
+    moment_lbr: sp.sparse.csr_matrix
     D2_span: sp.sparse.csr_matrix
     shear: sp.sparse.csr_matrix
     tension: sp.sparse.csr_matrix
@@ -276,7 +298,7 @@ class _CoupledOperators:
         """Linear bending operator for a constant stiffness ``ei[k]`` per beam."""
         return (
             sp.sparse.block_diag([ei[k] * self.D4[k] for k in _BEAMS], format="csr")
-            + ei["b"] * self.D1_lbr @ self.D2_span
+            + ei["b"] * (self.D1_lbr + self.moment_lbr) @ self.D2_span
         ).tocsr()
 
 
@@ -301,21 +323,29 @@ def _build_operators(
     rhs_bc["b"] = np.zeros(nb)
 
     D2_blocks = sp.sparse.block_diag([D2[k] for k in _BEAMS], format="csr")
-    # second derivative at the span nodes, supports included, where D1_lbr
-    # reads the moment of b
+    # second derivative at the span nodes, supports included, where D1_lbr and
+    # moment_lbr read the moment of b
     D2_span_blocks = sp.sparse.block_diag(
         [fdu.second_derivative(ne[k], ds[k]) for k in _BEAMS], format="csr"
     )
 
-    L, R, d1_l, d1_r = _build_coupling_matrices(spans, ns, ds, cable_center_offset)
-    D1_lbr = sp.sparse.bmat(
-        [
-            [np.zeros((nl, nl)), None, d1_l],
-            [None, np.zeros((nr, nr)), d1_r],
-            [None, None, np.zeros((nb, nb))],
-        ],
-        format="csr",
+    L, R, d1_l, d1_r, m_l, m_r = _build_coupling_matrices(
+        spans, ns, ds, cable_center_offset
     )
+
+    def transfer(on_l, on_r):
+        """Operator from b to l and r on the concatenated nodes."""
+        return sp.sparse.bmat(
+            [
+                [np.zeros((nl, nl)), None, on_l],
+                [None, np.zeros((nr, nr)), on_r],
+                [None, None, np.zeros((nb, nb))],
+            ],
+            format="csr",
+        )
+
+    D1_lbr = transfer(d1_l, d1_r)
+    moment_lbr = transfer(m_l, m_r)
     BC_blocks = sp.sparse.bmat(
         [[BC["l"], None, None], [None, BC["r"], None], [L, R, BC["b"]]], format="csr"
     )
@@ -326,8 +356,9 @@ def _build_operators(
     return _CoupledOperators(
         D4=D4,
         D1_lbr=D1_lbr,
+        moment_lbr=moment_lbr,
         D2_span=D2_span_blocks,
-        shear=(D2_blocks + D1_lbr).tocsr(),
+        shear=(D2_blocks + D1_lbr + moment_lbr).tocsr(),
         tension=(tension_blocks - spans["b"].tension * D1_lbr).tocsr(),
         BC=BC_blocks,
         rhs_bc=np.concatenate([rhs_bc[k] for k in _BEAMS]),
@@ -382,11 +413,14 @@ class _CoupledBending:
             ]
         )
 
-    def moment(self, chi):
-        return self._apply("moment", chi)
+    def moment(self, chi, branch=None):
+        return self._apply("moment", chi, branch)
 
-    def tangent(self, chi):
-        return self._apply("tangent", chi)
+    def tangent(self, chi, branch=None):
+        return self._apply("tangent", chi, branch)
+
+    def static_branch(self, moment):
+        return self._apply("static_branch", moment)
 
     def dynamic_moment(self, chi, eta):
         return self._apply("dynamic_moment", chi, eta)
@@ -420,7 +454,7 @@ class _CoupledCurvature:
 
     def jacobian(self, y):
         """d(curvature)/dy; its rows cover the span nodes, the supports where
-        ``D1_lbr`` reads the jumper moment included."""
+        the coupling reads the jumper moment included."""
         return sp.sparse.block_diag(
             [self.operators[k].jacobian(y[s]) for k, s in self.slices.items()],
             format="csr",
@@ -435,30 +469,27 @@ class _CoupledCurvature:
 class _CoupledEnergy:
     """Energy balance of each beam, slenderpy's ``EnergyBalance`` on its own slice.
 
-    On l and r, the shear transferred by the jumper,
-    ``-D1_lbr @ (M - tension_b * y)``, enters the balance as a load; its work
-    is kept apart in ``coupling_work`` and taken out of ``external_work``. On
-    b, the exchange with l and r goes through its end rows, so it is in its
-    ``boundary_work``. For each beam,
+    On l and r, the shear and the end moments transferred by the jumper,
+    ``-D1_lbr @ (M - tension_b * y) - moment_lbr @ M``, enter the balance as a
+    load; their work is kept apart in ``coupling_work`` and taken out of
+    ``external_work``. On b, the exchange with l and r goes through its end
+    rows, so it is in its ``boundary_work``. For each beam,
 
         kinetic_energy + tension_energy + bending_energy
             + damping_work + hysteresis_work + curvature_work + numerical_work
             - external_work - boundary_work - coupling_work
 
-    is constant up to the step residual. Summed over the beams, the
-    ``coupling_work`` of l and r and the ``boundary_work`` of b do not cancel:
-    the slope of the ends of b is tied to l and r, but only its shear is
-    transferred to them, not its end moment, whose work is the difference.
+    is constant up to the step residual. The ``coupling_work`` of l and r and
+    the ``boundary_work`` of b cancel: the transfer is the adjoint of the
+    kinematic coupling.
     """
 
     NAMES = _energy.NAMES + ("coupling_work",)
 
-    def __init__(
-        self, conductor, spans, laws, ds, dt, alpha_m, alpha_f, slices, D1_lbr
-    ):
+    def __init__(self, conductor, spans, laws, ds, dt, alpha_m, alpha_f, slices, op):
         self.slices = slices
         self.ds = ds
-        self.D1_lbr = D1_lbr
+        self.op = op
         self.tension_b = spans["b"].tension
         # no damping in the coupled solve
         self.balances = {
@@ -477,7 +508,8 @@ class _CoupledEnergy:
         self.coupling_work = dict.fromkeys(slices, 0.0)
 
     def _coupling_force(self, y, moment):
-        return -(self.D1_lbr @ (moment - self.tension_b * y))
+        shear = self.op.D1_lbr @ (moment - self.tension_b * y)
+        return -(shear + self.op.moment_lbr @ moment)
 
     def start(self, y):
         """Set the works to zero at the initial position ``y``."""
@@ -555,14 +587,15 @@ def solve_static_coupled(
 
         (d^2/dx^2) M_k - tension_k * (d^2/dx^2) y_k = rhs_k
 
-    with ``M_k = law_k.moment(chi_k(y_k))``, plus the shear transfer between b
-    and l/r and the continuity of the ends of b with l/r (see the module
-    docstring). The first guess is the constant-stiffness solution, then a
+    with ``M_k = law_k.moment(chi_k(y_k))``, plus the transfer of the shear and
+    of the end moments of b to l/r and the continuity of the ends of b with l/r
+    (see the module docstring). The first guess is the constant-stiffness solution, then a
     damped Newton iteration runs on the analytic Jacobian
 
         shear @ diag(law.tangent) @ chi.jacobian + linear part
 
-    each step being relaxed until it decreases the residual norm. The
+    on the branch of the laws given by the moment of the previous iterate, each
+    step being relaxed until it decreases the residual norm on that branch. The
     convergence threshold is ``tol`` relative to the load level, floored at the
     round-off level of the residual since the D4 term scales like EI / ds**4.
 
@@ -609,7 +642,7 @@ def solve_static_coupled(
     ValueError
         If a span or its boundary conditions are missing, if a load does not
         have the length of its beam, or if the jumper ends fall outside their
-        span or on its last two nodes.
+        span or within two cells of one of its supports.
     """
     _check_spans(spans)
 
@@ -636,8 +669,8 @@ def solve_static_coupled(
         sp.sparse.csc_matrix(op.bending(ei_linear) + linear), rhs_tot
     )
 
-    def residual(y):
-        return op.shear @ law.moment(chi.value(y)) + linear @ y - rhs_tot
+    def residual(y, branch=None):
+        return op.shear @ law.moment(chi.value(y), branch) + linear @ y - rhs_tot
 
     operator_norm = fdu.inf_norm(op.bending(_stiffest(laws)) + linear)
 
@@ -645,35 +678,38 @@ def solve_static_coupled(
         floor = fdu.round_off_floor([(operator_norm, y)])
         return max(tol * np.abs(rhs_tot).max(), floor)
 
-    res = residual(y)
+    moment = law.moment(chi.value(y))
 
     for _ in range(max_iter):
-        if np.abs(res).max() <= threshold(y):
+        if np.abs(residual(y)).max() <= threshold(y):
             return _span_values(y, slices)
 
-        tangent = sp.sparse.diags(law.tangent(chi.value(y)))
+        # branch of the last moment, as in slenderpy.beam.static.shape
+        branch = law.static_branch(moment)
+        res = residual(y, branch)
+        tangent = sp.sparse.diags(law.tangent(chi.value(y), branch))
         jacobian = sp.sparse.csc_matrix(op.shear @ tangent @ chi.jacobian(y) + linear)
         step = sp.sparse.linalg.spsolve(jacobian, -res)
 
         # backtrack until the step actually decreases the residual norm
         relaxation = 1.0
-        res_new = residual(y + step)
+        res_new = residual(y + step, branch)
         while (
             np.linalg.norm(res_new) >= np.linalg.norm(res)
             and relaxation > _MIN_RELAXATION
         ):
             relaxation *= 0.5
-            res_new = residual(y + relaxation * step)
+            res_new = residual(y + relaxation * step, branch)
 
         if np.linalg.norm(res_new) >= np.linalg.norm(res):
             break
 
         y = y + relaxation * step
-        res = res_new
+        moment = law.moment(chi.value(y), branch)
 
     print(
         f"static coupled solve did not converge: max|residual| = "
-        f"{np.abs(res).max():.3e} for a target of {threshold(y):.3e}"
+        f"{np.abs(residual(y)).max():.3e} for a target of {threshold(y):.3e}"
     )
     return {k: np.full(ns[k], np.nan) for k in _BEAMS}
 
@@ -790,13 +826,12 @@ def solve_dynamic_coupled(
         [](`~slenderpy.simulation.Results.set_state`) when the run completed.
         With ``energy=True``, each one also holds the energies and works of its
         beam (J): the names of [](`~slenderpy.beam.dynamic.solve_dynamic`)
-        plus ``coupling_work``, the work of the shear transferred by the jumper
-        (zero on b). For each beam, ``kinetic_energy + tension_energy +
-        bending_energy + damping_work + hysteresis_work + curvature_work +
+        plus ``coupling_work``, the work of the shear and end moments
+        transferred by the jumper (zero on b). For each beam,
+        ``kinetic_energy + tension_energy + bending_energy + damping_work + hysteresis_work + curvature_work +
         numerical_work - external_work - boundary_work - coupling_work`` is
         constant up to the step residual. The ``coupling_work`` of l and r and
-        the ``boundary_work`` of b differ by the work of the end moments of b,
-        which are not transferred to l and r.
+        the ``boundary_work`` of b sum to zero up to round-off.
 
     Raises
     ------
@@ -936,7 +971,7 @@ def solve_dynamic_coupled(
         lov += list(_CoupledEnergy.NAMES)
         lov_dims += [1] * len(_CoupledEnergy.NAMES)
         balance = _CoupledEnergy(
-            conductor, spans, laws, ds, dt, alpha_m, alpha_f, slices, op.D1_lbr
+            conductor, spans, laws, ds, dt, alpha_m, alpha_f, slices, op
         )
         balance.start(y_old)
     res_dict = {}

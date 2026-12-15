@@ -313,6 +313,21 @@ def test_static_non_convergence_returns_nan():
     assert all(np.isnan(y[k]).all() and y[k].shape == (NS[k],) for k in BEAMS)
 
 
+@pytest.mark.parametrize("approx_curvature", [True, False])
+def test_static_bilinear_jumper_converges_on_a_fine_grid(approx_curvature):
+    ns = dict(NS, b=2001)
+    y = solve_static_coupled(
+        CONDUCTOR,
+        _spans(),
+        _gravity_loads(ns),
+        ns,
+        {"l": "varying", "r": "varying", "b": "bilinear"},
+        approx_curvature,
+        cable_center_offset=OFFSET,
+    )
+    assert all(np.isfinite(y[k]).all() for k in BEAMS)
+
+
 def test_static_options_are_keyword_only():
     with pytest.raises(TypeError):
         solve_static_coupled(
@@ -401,17 +416,13 @@ def test_energy_balance_closes_on_each_beam(models, approx_curvature):
     assert np.all(res.b["coupling_work"].values == 0.0)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the end moments of the jumper are not transferred to the spans: "
-    "their work is missing from the coupling, whatever the mesh",
-)
-def test_energy_exchanged_at_the_junction_cancels():
-    varying = {k: "varying" for k in BEAMS}
-    res = _excited(varying, False, _parameters(tf=0.6), energy=True)
+@pytest.mark.parametrize("approx_curvature", [True, False])
+def test_energy_exchanged_at_the_junction_cancels(models, approx_curvature):
+    """What l and r lose at the attachment points is what b receives."""
+    res = _excited(models, approx_curvature, _parameters(tf=0.6), energy=True)
     exchanged = res.l["coupling_work"].values + res.r["coupling_work"].values
     gap = exchanged + res.b["boundary_work"].values
-    assert np.abs(gap).max() <= 1e-2 * np.abs(exchanged).max()
+    assert np.abs(gap).max() <= 1e-8 * np.abs(exchanged).max()
 
 
 def test_dynamic_linear_path_matches_the_newton_path_at_small_amplitude():
@@ -515,6 +526,24 @@ def test_attachment_on_the_nodes_next_to_the_tower_is_rejected(offset, match):
         solve_static_coupled(
             CONDUCTOR,
             _spans(),
+            _gravity_loads(),
+            NS,
+            {k: "constant" for k in BEAMS},
+            True,
+            cable_center_offset=offset,
+        )
+
+
+@pytest.mark.parametrize("side, end", [("left", -99.5), ("right", 109.5)])
+def test_attachment_next_to_the_far_support_is_rejected(side, end):
+    spans = _spans()
+    # from the far support of one span to 10 m past the tower on the other
+    spans["b"] = replace(JUMPER, length=abs(end) + 10.0)
+    offset = (end - np.sign(end) * 10.0) / 2.0
+    with pytest.raises(ValueError, match=f"far support of the {side}"):
+        solve_static_coupled(
+            CONDUCTOR,
+            spans,
             _gravity_loads(),
             NS,
             {k: "constant" for k in BEAMS},

@@ -64,13 +64,19 @@ class Bending(ABC):
         self.ei_linear = ei_linear
 
     @abstractmethod
-    def moment(self, curvature: np.ndarray) -> np.ndarray:
+    def moment(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Bending moment at the given curvature.
 
         Parameters
         ----------
         curvature : np.ndarray
             Curvature, of any shape.
+        branch : np.ndarray or None, optional
+            Branch to evaluate the law on, from
+            [](`~slenderpy.beam.bending.Bending.static_branch`). Default the
+            branch of ``curvature`` itself.
 
         Returns
         -------
@@ -79,19 +85,45 @@ class Bending(ABC):
         """
 
     @abstractmethod
-    def tangent(self, curvature: np.ndarray) -> np.ndarray:
+    def tangent(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Tangent stiffness ``dM/dcurvature`` at the given curvature.
 
         Parameters
         ----------
         curvature : np.ndarray
             Curvature, of any shape.
+        branch : np.ndarray or None, optional
+            Branch to evaluate the law on, from
+            [](`~slenderpy.beam.bending.Bending.static_branch`). Default the
+            branch of ``curvature`` itself.
 
         Returns
         -------
         np.ndarray
             Tangent stiffness, with the shape of ``curvature``.
         """
+
+    def static_branch(self, moment: np.ndarray) -> np.ndarray:
+        """Branch of the static law that carries the given moment, at each node.
+
+        A static solver freezes the branch over a Newton step. A single branch
+        by default, for a law smooth in the curvature.
+
+        Parameters
+        ----------
+        moment : np.ndarray
+            Bending moment, of any shape.
+
+        Returns
+        -------
+        np.ndarray
+            Branch index of each node, for
+            [](`~slenderpy.beam.bending.Bending.moment`) and
+            [](`~slenderpy.beam.bending.Bending.tangent`).
+        """
+        return np.zeros_like(moment)
 
     @abstractmethod
     def dynamic_moment(self, curvature: np.ndarray, eta: np.ndarray) -> np.ndarray:
@@ -217,11 +249,15 @@ class ConstantBending(Bending):
 
         super().__init__(ei)
 
-    def moment(self, curvature: np.ndarray) -> np.ndarray:
+    def moment(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Bending moment at the given curvature."""
         return self.ei_linear * curvature
 
-    def tangent(self, curvature: np.ndarray) -> np.ndarray:
+    def tangent(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Tangent stiffness, ``ei`` everywhere."""
         return self.ei_linear * np.ones_like(curvature)
 
@@ -302,7 +338,9 @@ class VaryingBending(Bending):
         self.chi_bar = (1.0 - ei_min / ei_max) * chi0
         self.plateau = (ei_max - ei_min) * chi0
 
-    def moment(self, curvature: np.ndarray) -> np.ndarray:
+    def moment(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Bending moment at the given curvature."""
         c = np.abs(curvature)
         return (
@@ -311,7 +349,9 @@ class VaryingBending(Bending):
             * np.sign(curvature)
         )
 
-    def tangent(self, curvature: np.ndarray) -> np.ndarray:
+    def tangent(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Tangent stiffness ``dM/dcurvature``, an even function of the curvature."""
         c = np.abs(curvature)
         return self.ei_min + (
@@ -436,24 +476,46 @@ class BilinearBending(Bending):
         self.chi0 = chi0
         self.plateau = (ei_max - ei_min) * chi0
 
-    def moment(self, curvature: np.ndarray) -> np.ndarray:
+    def moment(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Bending moment at the given curvature.
 
         This is [](`~slenderpy.beam.bending.BilinearBending.dynamic_moment`)
         evaluated on the virgin-loading state
         ``eta = clip(curvature / chi0, -1, 1)``, so envelope and time-domain
-        path agree by construction as long as the loading stays monotonic.
+        path agree by construction as long as the loading stays monotonic. With
+        a given ``branch``, the straight line of that segment is evaluated, also
+        beyond its ends.
         """
-        return self.ei_min * curvature + self.plateau * np.clip(
-            curvature / self.chi0, -1.0, 1.0
-        )
+        eta = curvature / self.chi0
+        if branch is None:
+            eta = np.clip(eta, -1.0, 1.0)
+        else:
+            eta = np.where(branch == 0.0, eta, branch)
+        return self.ei_min * curvature + self.plateau * eta
 
-    def tangent(self, curvature: np.ndarray) -> np.ndarray:
+    def tangent(
+        self, curvature: np.ndarray, branch: np.ndarray | None = None
+    ) -> np.ndarray:
         """Tangent stiffness ``dM/dcurvature``, ``ei_max`` or ``ei_min``.
 
         Discontinuous at ``+/- chi0``, where the soft branch is taken.
         """
-        return np.where(np.abs(curvature) < self.chi0, self.ei_max, self.ei_min)
+        if branch is None:
+            stiff = np.abs(curvature) < self.chi0
+        else:
+            stiff = branch == 0.0
+        return np.where(stiff, self.ei_max, self.ei_min)
+
+    def static_branch(self, moment: np.ndarray) -> np.ndarray:
+        """``0`` on the stiff segment, ``+/- 1`` on the soft ones.
+
+        The segments meet at ``|moment| = ei_max * chi0``. Near the kink the
+        moment tells them apart better than the curvature, which varies
+        ``ei_max / ei_min`` times faster on the soft side.
+        """
+        return np.where(np.abs(moment) < self.ei_max * self.chi0, 0.0, np.sign(moment))
 
     def dynamic_moment(self, curvature: np.ndarray, eta: np.ndarray) -> np.ndarray:
         """Bending moment of the time-domain law.

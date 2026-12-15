@@ -637,9 +637,9 @@ two spans $l$ and $r$, the three being solved as one system:
 * kinematic coupling: the value and the centred slope of each end of $b$ equal
   those of $l$ or $r$ linearly interpolated at the attachment point; they
   replace the boundary rows of $b$, which is thus clamped on the spans;
-* force coupling: the shear of $b$ at each support is applied to $l$ or $r$ at
-  the two nodes around the attachment point. The end moment of $b$ is not
-  transferred.
+* force coupling: the shear and the bending moment of $b$ at each support are
+  applied to $l$ or $r$, at the nodes and with the weights of the kinematic
+  coupling.
 
 [](`~slenderpy.beam.jumper.solve_static_coupled`) and
 [](`~slenderpy.beam.jumper.solve_dynamic_coupled`) follow
@@ -666,10 +666,10 @@ res = solve_dynamic_coupled(
 
 The coupled dynamic solver has no damping term. With ``energy=True`` each beam
 gets the energy balance of [Energy balance](#energy-balance), plus
-``coupling_work``, the work of the shear transferred by the jumper (zero on
-$b$), which closes per beam. Summed over the beams, the ``coupling_work`` of
-$l$ and $r$ and the ``boundary_work`` of $b$ do not cancel: their difference
-is the work of the end moments of $b$, which are not transferred.
+``coupling_work``, the work of the shear and end moments transferred by the
+jumper (zero on $b$), which closes per beam. The ``coupling_work`` of $l$ and
+$r$ and the ``boundary_work`` of $b$ cancel: the junction neither creates nor
+dissipates energy.
 
 The example page [beam jumper](examples/beam_jumper.qmd) shows the solvers at
 work.

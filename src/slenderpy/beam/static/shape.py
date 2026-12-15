@@ -13,9 +13,13 @@ The nonlinear system is solved with a damped Newton iteration on the analytic
 Jacobian assembled from ``law.tangent`` and ``chi.jacobian``. A
 finite-difference Jacobian stalls on low-tension spans, where the Bouc-Wen
 moment varies over a curvature scale ``chi_bar`` orders of magnitude below the
-curvature itself. A solve that does not reach the requested tolerance returns
-``nan`` rather than its last iterate, so a failed solve cannot be mistaken for
-a solution downstream.
+curvature itself. Each step is taken on a frozen branch of the law, picked from
+the bending moment (see [](`~slenderpy.beam.bending.Bending.static_branch`)):
+across the kink of the bilinear law the second difference of the moment jumps by
+about ``1/ds**2``, so that an iteration on the law itself stalls on fine grids.
+A solve that does not reach the requested tolerance returns ``nan`` rather than
+its last iterate, so a failed solve cannot be mistaken for a solution
+downstream.
 """
 
 from __future__ import annotations
@@ -51,7 +55,9 @@ def _solve(
     Solves ``(d^2/dx^2) M - tension * (d^2/dx^2) y = rhs``, where ``M`` is the
     bending moment ``law.moment(chi.value(y))``. The Newton Jacobian is
     assembled analytically as ``D2 @ diag(law.tangent) @ chi.jacobian + linear
-    part``, and each step is relaxed until it decreases the residual norm.
+    part`` on the branch of the law given by the moment of the previous iterate,
+    and each step is relaxed until it decreases the residual norm on that branch.
+    The convergence is checked on the law itself.
 
     The system is solved on the extended grid of ``n + 2`` nodes, a ghost node
     beyond each support carrying the boundary conditions (see
@@ -78,8 +84,8 @@ def _solve(
 
     chi = curvature.create(ne, ds, approx_curvature)
 
-    def residual(y):
-        return D2 @ law.moment(chi.value(y)) + linear @ y - rhs_tot
+    def residual(y, branch=None):
+        return D2 @ law.moment(chi.value(y), branch) + linear @ y - rhs_tot
 
     # the stiffest tangent of the law bounds the operator norm
     stiffest = max(law.ei_linear, float(np.max(law.tangent(np.zeros(1)))))
@@ -89,35 +95,39 @@ def _solve(
         floor = fdu.round_off_floor([(operator_norm, y)])
         return max(tol * np.abs(rhs_tot).max(), floor)
 
-    res = residual(y)
+    moment = law.moment(chi.value(y))
 
     for _ in range(max_iter):
-        if np.abs(res).max() <= threshold(y):
+        if np.abs(residual(y)).max() <= threshold(y):
             return y[1:-1]
 
-        tangent = sp.sparse.diags(law.tangent(chi.value(y)))
+        # branch of the last moment, which comes from the line of its own
+        # branch: the moment is smooth in space, the curvature is not
+        branch = law.static_branch(moment)
+        res = residual(y, branch)
+        tangent = sp.sparse.diags(law.tangent(chi.value(y), branch))
         jacobian = sp.sparse.csr_matrix(D2 @ tangent @ chi.jacobian(y) + linear)
         step = sp.sparse.linalg.spsolve(jacobian, -res)
 
         # backtrack until the step actually decreases the residual norm
         relaxation = 1.0
-        res_new = residual(y + step)
+        res_new = residual(y + step, branch)
         while (
             np.linalg.norm(res_new) >= np.linalg.norm(res)
             and relaxation > _MIN_RELAXATION
         ):
             relaxation *= 0.5
-            res_new = residual(y + relaxation * step)
+            res_new = residual(y + relaxation * step, branch)
 
         if np.linalg.norm(res_new) >= np.linalg.norm(res):
             break
 
         y = y + relaxation * step
-        res = res_new
+        moment = law.moment(chi.value(y), branch)
 
     print(
-        f"static solve did not converge: max|residual| = {np.abs(res).max():.3e} "
-        f"for a target of {threshold(y):.3e}"
+        f"static solve did not converge: max|residual| = "
+        f"{np.abs(residual(y)).max():.3e} for a target of {threshold(y):.3e}"
     )
     return np.full(n, np.nan)
 
