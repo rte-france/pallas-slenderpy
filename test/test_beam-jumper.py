@@ -463,6 +463,74 @@ def test_dynamic_linear_path_matches_the_newton_path_at_small_amplitude():
         assert np.abs(z_exact - z_approx).max() <= 1e-2 * motion, k
 
 
+@pytest.mark.parametrize("approx_curvature", [True, False])
+def test_damping_decays_every_mode_at_the_same_rate(approx_curvature):
+    """With the same f0 on the three beams, the damping is proportional to the
+    mass: the motion is the undamped one times exp(-2*pi*f0*zeta*t)."""
+    constant = {k: "constant" for k in BEAMS}
+    spans = _symmetric_spans()
+    ns = {"l": 201, "r": 201, "b": 50}
+    f0 = 0.5 / spans["l"].length * np.sqrt(TENSION / CONDUCTOR.mass)
+    spans["b"] = replace(
+        JUMPER, tension=TENSION * (JUMPER.length / spans["l"].length) ** 2
+    )
+    zeta = 0.05
+    decay = 2.0 * np.pi * f0 * zeta
+    initial = solve_static_coupled(
+        CONDUCTOR,
+        spans,
+        _gravity_loads(ns, factor=1e-3),
+        ns,
+        constant,
+        approx_curvature,
+        cable_center_offset=OFFSET,
+    )
+    no_force = {k: (lambda x, t, y, z, vy, vz: (0.0, 0.0)) for k in BEAMS}
+
+    def run(velocity_factor, **kwargs):
+        return solve_dynamic_coupled(
+            CONDUCTOR,
+            spans,
+            _parameters(tf=2.0, ns=ns),
+            constant,
+            no_force,
+            approx_curvature,
+            initial,
+            {k: velocity_factor * initial[k] for k in BEAMS},
+            cable_center_offset=OFFSET,
+            **kwargs,
+        )
+
+    undamped = run(0.0)
+    # the velocity that starts every mode on its damped cosine
+    damped = run(-decay, zeta=zeta)
+    envelope = np.exp(-decay * _parameters(tf=2.0).time_vector_output())
+    for k in BEAMS:
+        expected = envelope[:, None] * getattr(undamped, k)["z"].values
+        gap = np.abs(getattr(damped, k)["z"].values - expected).max()
+        assert gap <= 2e-2 * np.abs(initial[k]).max(), k
+
+
+def test_energy_balance_closes_with_damping(models):
+    res = _excited(models, False, _parameters(tf=0.6), energy=True, zeta=0.05)
+    for k in BEAMS:
+        beam = getattr(res, k)
+        scale = max(
+            np.abs(beam[name].values).max() for name in NAMES + ("coupling_work",)
+        )
+        balance = _balance(beam)
+        assert np.abs(balance - balance[0]).max() <= 1e-8 * scale, k
+        assert np.all(np.diff(beam["damping_work"].values) >= 0.0), k
+        assert beam["damping_work"].values[-1] > 0.0, k
+
+
+def test_no_damping_by_default():
+    varying = {k: "varying" for k in BEAMS}
+    res = _excited(varying, False, _parameters(tf=0.1), energy=True)
+    for k in BEAMS:
+        assert np.all(getattr(res, k)["damping_work"].values == 0.0), k
+
+
 def test_restart_continues_the_run():
     """[0, T] in one run, or in two chained through the final state."""
     varying = {k: "varying" for k in BEAMS}

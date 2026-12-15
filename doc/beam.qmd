@@ -664,7 +664,8 @@ res = solve_dynamic_coupled(
 )
 ```
 
-The coupled dynamic solver has no damping term. With ``energy=True`` each beam
+The damping ratio ``zeta`` (default 0) applies to the three beams, each with its
+own first taut-string frequency. With ``energy=True`` each beam
 gets the energy balance of [Energy balance](#energy-balance), plus
 ``coupling_work``, the work of the shear and end moments transferred by the
 jumper (zero on $b$), which closes per beam. The ``coupling_work`` of $l$ and

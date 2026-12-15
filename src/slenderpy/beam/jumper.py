@@ -486,17 +486,18 @@ class _CoupledEnergy:
 
     NAMES = _energy.NAMES + ("coupling_work",)
 
-    def __init__(self, conductor, spans, laws, ds, dt, alpha_m, alpha_f, slices, op):
+    def __init__(
+        self, conductor, spans, damp, laws, ds, dt, alpha_m, alpha_f, slices, op
+    ):
         self.slices = slices
         self.ds = ds
         self.op = op
         self.tension_b = spans["b"].tension
-        # no damping in the coupled solve
         self.balances = {
             k: _energy.EnergyBalance(
                 conductor.mass,
                 spans[k].tension,
-                0.0,
+                damp[k],
                 laws[k],
                 ds[k],
                 dt,
@@ -727,6 +728,7 @@ def solve_dynamic_coupled(
     ei: dict[str, float | None] | None = None,
     cable_center_offset: float = 0.0,
     initial_bending_moment: dict[str, np.ndarray] | None = None,
+    zeta: float = 0.0,
     tol: float = 1.0e-06,
     max_iter: int = 64,
     energy: bool = False,
@@ -737,8 +739,8 @@ def solve_dynamic_coupled(
 
     Coupled counterpart of [](`~slenderpy.beam.dynamic.solve_dynamic`), with
     the same scheme on the concatenated nodes: generalized-alpha
-    (Chung-Hulbert), solved for the velocity. With ``p = K @ y + G`` the forces
-    of the equation, the step enforces
+    (Chung-Hulbert), solved for the velocity. With ``p = C @ v + K @ y + G`` the
+    forces of the equation, the step enforces
 
         mass*((1 - alpha_m)*a(n+1) + alpha_m*a(n)) + (1 - alpha_f)*p(n+1) + alpha_f*p(n)
             = (1 - alpha_f)*f(n+1) + alpha_f*f(n)
@@ -749,17 +751,16 @@ def solve_dynamic_coupled(
         v(n+1) = v(n) + dt*((1 - gamma)*a(n) + gamma*a(n+1))
         y(n+1) = y(n) + dt*v(n) + dt**2*((1/2 - beta)*a(n) + beta*a(n+1))
 
-    where ``K`` is the linear operator of the coupled system for the
-    ``ei_linear`` of each law and ``G = shear @ M - (bending part of K) @ y``
+    where ``C`` is the damping of ``zeta``, ``K`` the linear operator of the
+    coupled system for the ``ei_linear`` of each law and ``G = shear @ M - (bending part of K) @ y``
     the nonlinear remainder. Eliminating ``a(n+1)`` and ``y(n+1)`` leaves
-    ``A @ v(n+1)`` with ``A = (1 - alpha_m)*mass*I + w*h*K + BC``,
+    ``A @ v(n+1)`` with ``A = (1 - alpha_m)*mass*I + w*C + w*h*K + BC``,
     ``w = gamma*dt*(1 - alpha_f)`` and ``h = beta*dt/gamma``. The ``eta`` of
     the hysteresis is advanced with the curvature increment of the step,
     ``chi(n+1) - chi(n)``. The boundary conditions, the continuity of the
     jumper ends included, are enforced on the velocity: the initial positions
     must satisfy them, e.g. as returned by
-    [](`~slenderpy.beam.jumper.solve_static_coupled`). There is no damping
-    term, unlike the ``zeta`` of the single-beam solver.
+    [](`~slenderpy.beam.jumper.solve_static_coupled`).
 
     A constant law on every beam with the approximate curvature is linear,
     ``A`` is factorised once. Otherwise each step is solved by a damped Newton
@@ -804,6 +805,11 @@ def solve_dynamic_coupled(
         the initial hysteresis state, e.g. the ``moment`` of the final state of
         a previous run to continue it. Default the moment of the law at the
         initial curvature.
+    zeta : float, optional
+        Damping ratio, by default 0. As in
+        [](`~slenderpy.beam.dynamic.solve_dynamic`), the damping coefficient of
+        each beam is ``2*mass*(2*pi*f0)*zeta`` with ``f0`` its own first
+        taut-string frequency.
     tol : float, optional
         Convergence threshold on ``max|step residual|``, relative to the
         largest term of that residual. Default 1e-06.
@@ -876,15 +882,26 @@ def solve_dynamic_coupled(
     ei_D4 = op.bending({k: laws[k].ei_linear for k in _BEAMS})
     stiffness = ei_D4 + op.tension
     mass = conductor.mass * identity
+    # damping coefficient of each beam, from its first taut-string frequency
+    f0 = {
+        k: 0.5 / spans[k].length * np.sqrt(spans[k].tension / conductor.mass)
+        for k in _BEAMS
+    }
+    damp = {k: 2.0 * conductor.mass * 2.0 * np.pi * f0[k] * zeta for k in _BEAMS}
+    damping = (
+        sp.sparse.diags(np.concatenate([np.full(ne[k], damp[k]) for k in _BEAMS]))
+        @ identity
+    )
+    damped_mass = (1.0 - alpha_m) * mass + weight_new * damping
     tangent_weight = weight_new * dy_dv
-    A = ((1.0 - alpha_m) * mass + tangent_weight * stiffness + op.BC).tocsc()
+    A = (damped_mass + tangent_weight * stiffness + op.BC).tocsc()
     lu = sp.sparse.linalg.splu(A)
 
     # round-off floor of the step residual: A @ v and dt * K @ y cannot be
     # evaluated better than eps * ||operator|| * |state|, which grows like
     # EI / ds**4 on fine grids; the stiffest tangent of each law bounds K
     stiff = op.bending(_stiffest(laws)) + op.tension
-    step_norm = fdu.inf_norm((1.0 - alpha_m) * mass + tangent_weight * stiff + op.BC)
+    step_norm = fdu.inf_norm(damped_mass + tangent_weight * stiff + op.BC)
     elastic_norm = dt * fdu.inf_norm(stiff)
 
     # constant part of the newton tangent; for the approximate curvature the
@@ -971,7 +988,7 @@ def solve_dynamic_coupled(
         lov += list(_CoupledEnergy.NAMES)
         lov_dims += [1] * len(_CoupledEnergy.NAMES)
         balance = _CoupledEnergy(
-            conductor, spans, laws, ds, dt, alpha_m, alpha_f, slices, op
+            conductor, spans, damp, laws, ds, dt, alpha_m, alpha_f, slices, op
         )
         balance.start(y_old)
     res_dict = {}
@@ -1014,6 +1031,7 @@ def solve_dynamic_coupled(
         solved
         * (
             vertical_force(t_old, y_old, v_old)
+            - damping @ v_old
             - stiffness @ y_old
             - (op.shear @ moment_old - ei_D4 @ y_old)
         )
@@ -1032,7 +1050,9 @@ def solve_dynamic_coupled(
         v_star = v_old + dt * (1.0 - gamma) * a_old
         y_base = y_old + dt * v_old + dt**2 * (0.5 - beta) * a_old - dy_dv * v_star
         inertia = mass @ ((1.0 - alpha_m) * v_star - gamma * dt * alpha_m * a_old)
-        elastic = stiffness @ (weight_new * y_base + weight_old * y_old)
+        elastic = stiffness @ (
+            weight_new * y_base + weight_old * y_old
+        ) + weight_old * (damping @ v_old)
         external = weight_new * load_new + weight_old * load_old
         rhs = inertia - elastic + external + rhs_bc
         threshold = max(
