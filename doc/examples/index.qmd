@@ -22,5 +22,7 @@ Cable:
   on top of the weight.
 - [Free vibration](cable_dynamic.qmd): out-of-plane and in-plane frequencies
   against the taut-string one.
+- [Twin bundle](cable_bundle.qmd): two conductors in a cross wind, the second
+  one in the wake of the first, with and without spacers.
 - [Wind fatigue](cable_wind_fatigue.qmd): a turbulent wind run and the
   rainflow count at the Poffenberger-Swart point.

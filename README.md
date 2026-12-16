@@ -20,8 +20,11 @@ and beams, under their weight, wind and point excitations.
 - Beam: static shape and dynamics of a tensioned beam, with a constant
   bending stiffness or a Bouc-Wen (hysteretic) bending law, and an optional
   energy balance of the dynamic solve.
+- Bundle: sub-conductors coupled by spacers (springs, dashpots, masses, finite
+  width), static shape and dynamics with an energy-conserving scheme.
 - Forces: gravity, point excitation, wind drag with constant or turbulent
-  wind and a Reynolds-dependent drag coefficient, composed with `+`.
+  wind and a Reynolds-dependent drag coefficient, wakes in a bundle, composed
+  with `+`.
 - Fatigue: rainflow cycle counting at a distance from a support.
 - Stockbridge dampers (experimental).
 - The former API is kept in `slenderpy.legacy`.

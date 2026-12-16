@@ -1,0 +1,17 @@
+---
+title: "Twin bundle in the wind"
+---
+
+Two conductors 0.4 m apart in a steady cross wind, with and without spacers.
+
+The leeward conductor sits in the wake of the windward one
+([](`~slenderpy.force.bundle.WakeDrag`)): it is shielded, so the wind pushes the
+windward conductor towards it. The spacers hold the distance at their
+positions, and the conductors only come closer between them. Both runs start
+from the configuration without wind.
+
+Source: `examples/cable_bundle.py`.
+
+```{python}
+{{< include ../../examples/cable_bundle.py >}}
+```

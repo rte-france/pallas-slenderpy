@@ -16,6 +16,7 @@ website:
         menu:
           - simulation.qmd
           - cable.qmd
+          - bundle.qmd
           - beam.qmd
           - forces.qmd
           - fatigue.qmd
@@ -68,7 +69,7 @@ quartodoc:
         - simulation
         - fd_utils
     - title: Cable
-      desc: Static closed forms, static shape under a load, dynamics and frequencies.
+      desc: Static closed forms, static shape under a load, dynamics, frequencies and bundles.
       contents:
         - cable.static.catenary
         - cable.static.parabolic
@@ -77,6 +78,7 @@ quartodoc:
         - cable.static.shape
         - cable.dynamic
         - cable.frequency
+        - cable.bundle
     - title: Beam
       desc: Bending laws, curvature, static shape, frequencies, dynamics and jumpers.
       contents:
@@ -87,12 +89,13 @@ quartodoc:
         - beam.dynamic
         - beam.jumper
     - title: Forces
-      desc: The force interface, gravity, point excitation, air, wind, drag and shakers.
+      desc: The force interface, gravity, point excitation, air, wind, drag, shakers and bundle wakes.
       contents:
         - force.core
         - force.air
         - force.wind
         - force.shaker
+        - force.bundle
     - title: Fatigue
       desc: Rainflow cycle counting of simulation results.
       contents:

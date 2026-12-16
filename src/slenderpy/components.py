@@ -11,7 +11,9 @@ few are model-specific and default to ``None``:
     - ``boundary_conditions`` is used by the beam model only.
 
 ``PointMasses`` describes masses attached along a span; the dynamic solvers
-take it as their ``point_masses`` argument.
+take it as their ``point_masses`` argument. ``Bundle`` groups the
+sub-conductors of a phase with the ``Spacer`` objects, made of ``SpacerEdge``
+links, that couple them; it is solved by [](`slenderpy.cable.bundle`).
 """
 
 from __future__ import annotations
@@ -191,3 +193,157 @@ class PointMasses:
         cell[0] = 0.5 * (s[1] - s[0])
         cell[-1] = 0.5 * (s[-1] - s[-2])
         return carried / cell
+
+
+def _check_non_negative(name: str, value: float) -> None:
+    """Raise ValueError if value is not a finite value >= 0."""
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a finite value >= 0, got {value}")
+
+
+def _as_offset(name: str, value) -> tuple[float, float]:
+    """``(y, z)`` pair of finite floats, ValueError otherwise."""
+    pair = tuple(float(v) for v in value)
+    if len(pair) != 2 or not all(math.isfinite(v) for v in pair):
+        raise ValueError(f"{name} must be a pair (y, z) of finite values, got {value}")
+    return pair
+
+
+@dataclass(frozen=True)
+class SpacerEdge:
+    """Link of a spacer between two sub-conductors of a bundle.
+
+    A linear spring and dashpot on the relative displacement of the two
+    sub-conductors, in their local triad: ``n`` is the in-plane normal (close
+    to vertical) and ``b`` the binormal (horizontal, across the span).
+
+    Attributes
+    ----------
+    i, j
+        Indices of the two sub-conductors, from 0.
+    k_n, k_b
+        Translational stiffness along the normal and the binormal (N/m).
+    c_n, c_b
+        Translational damping along the normal and the binormal (N.s/m).
+    j_b, j_n
+        Rotational stiffness about the binormal (relative slope in the plane
+        of the span) and about the normal (relative slope out of plane)
+        (N.m/rad). They act between the two clamps of a spacer, which must
+        have a ``width``.
+    mass
+        Mass of the link (kg), half of it carried by each sub-conductor.
+    rest
+        Position ``(y, z)`` (m) of ``j`` relative to ``i`` at which the
+        translational springs are relaxed. Default None, their relative
+        position when hung without spacers: the spacer then only resists
+        motions from that configuration.
+    """
+
+    i: int
+    j: int
+    k_n: float
+    k_b: float
+    c_n: float = 0.0
+    c_b: float = 0.0
+    j_b: float = 0.0
+    j_n: float = 0.0
+    mass: float = 0.0
+    rest: tuple[float, float] | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("i", "j"):
+            value = getattr(self, name)
+            if int(value) != value or value < 0:
+                raise ValueError(f"{name} must be an integer >= 0, got {value}")
+        if self.i == self.j:
+            raise ValueError(f"i and j must differ, got {self.i} twice")
+        for name in ("k_n", "k_b", "c_n", "c_b", "j_b", "j_n", "mass"):
+            _check_non_negative(name, getattr(self, name))
+        if self.rest is not None:
+            object.__setattr__(self, "rest", _as_offset("rest", self.rest))
+
+
+@dataclass(frozen=True)
+class Spacer:
+    """Spacer linking the sub-conductors of a bundle at one position.
+
+    Attributes
+    ----------
+    position
+        Horizontal distance of its centre from support 1 (m).
+    edges
+        The linked pairs: one for a twin bundle, a cycle for a ring, all the
+        pairs of the hub for a star.
+    width
+        Distance between its two clamps along the span (m), at ``position -
+        width / 2`` and ``position + width / 2``. Default 0, a single
+        attachment point.
+    """
+
+    position: float
+    edges: tuple[SpacerEdge, ...]
+    width: float = 0.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "edges", tuple(self.edges))
+        _check_positive("position", self.position)
+        _check_non_negative("width", self.width)
+        if self.position <= 0.5 * self.width:
+            raise ValueError(
+                f"position ({self.position}) must be more than half the width "
+                f"({self.width}) from support 1"
+            )
+        if not self.edges:
+            raise ValueError("a spacer needs at least one edge")
+        if self.width == 0.0 and any(e.j_b > 0.0 or e.j_n > 0.0 for e in self.edges):
+            raise ValueError("a rotational stiffness needs a spacer width > 0")
+
+
+@dataclass(frozen=True)
+class Bundle:
+    """Sub-conductors of one phase, coupled by spacers.
+
+    Attributes
+    ----------
+    conductor
+        Properties shared by all the sub-conductors.
+    spans
+        Span of each sub-conductor: same length, the tensions and support
+        level differences may differ.
+    offsets
+        Position ``(y, z)`` (m) of support 1 of each sub-conductor in the
+        global frame.
+    spacers
+        The spacers; default none, independent cables.
+    """
+
+    conductor: Conductor
+    spans: tuple[Span, ...]
+    offsets: tuple[tuple[float, float], ...]
+    spacers: tuple[Spacer, ...] = ()
+
+    def __post_init__(self) -> None:
+        offsets = tuple(_as_offset("offset", offset) for offset in self.offsets)
+        object.__setattr__(self, "spans", tuple(self.spans))
+        object.__setattr__(self, "offsets", offsets)
+        object.__setattr__(self, "spacers", tuple(self.spacers))
+        if not self.spans:
+            raise ValueError("a bundle needs at least one span")
+        if len(self.offsets) != len(self.spans):
+            raise ValueError(
+                f"{len(self.offsets)} offsets for {len(self.spans)} spans: "
+                "one offset per sub-conductor is needed"
+            )
+        length = self.spans[0].length
+        if any(span.length != length for span in self.spans):
+            raise ValueError("the spans of a bundle must have the same length")
+        for spacer in self.spacers:
+            if spacer.position + 0.5 * spacer.width >= length:
+                raise ValueError(
+                    f"spacer at {spacer.position} m is not inside the span ({length} m)"
+                )
+            for edge in spacer.edges:
+                if max(edge.i, edge.j) >= len(self.spans):
+                    raise ValueError(
+                        f"edge ({edge.i}, {edge.j}) for {len(self.spans)} sub-conductors"
+                    )

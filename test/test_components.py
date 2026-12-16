@@ -1,10 +1,18 @@
+import math
 from dataclasses import FrozenInstanceError
 
 import numpy as np
 import pytest
 
 from slenderpy.boundary_condition import BoundaryCondition
-from slenderpy.components import Conductor, PointMasses, Span
+from slenderpy.components import (
+    Bundle,
+    Conductor,
+    PointMasses,
+    Spacer,
+    SpacerEdge,
+    Span,
+)
 
 
 def test_conductor_minimal():
@@ -189,3 +197,58 @@ def test_point_masses_reexported_from_package():
     import slenderpy
 
     assert slenderpy.PointMasses is PointMasses
+
+
+# --- spacers and bundles ---------------------------------------------------
+
+
+def _edge(**kwargs):
+    return SpacerEdge(**({"i": 0, "j": 1, "k_n": 1.0, "k_b": 1.0} | kwargs))
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"j": 0}, {"i": -1}, {"i": 0.5}]
+    + [{name: -1.0} for name in ("k_n", "k_b", "c_n", "c_b", "j_n", "j_b", "mass")]
+    + [{"k_n": math.nan}, {"rest": (0.4, math.inf)}, {"rest": (0.4,)}],
+)
+def test_invalid_spacer_edge_raises(kwargs):
+    with pytest.raises(ValueError):
+        _edge(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        (0.0, (_edge(),)),
+        (10.0, ()),
+        (10.0, (_edge(),), -0.1),
+        (0.1, (_edge(),), 0.4),
+        # a rotational stiffness needs two clamps
+        (10.0, (_edge(j_b=1.0),)),
+    ],
+)
+def test_invalid_spacer_raises(args):
+    with pytest.raises(ValueError):
+        Spacer(*args)
+
+
+def test_bundle_checks_its_parts():
+    conductor = Conductor(mass=1.0)
+    span = Span(length=100.0, tension=1.0e04)
+    offsets = ((0.0, 0.0), (0.4, 0.0))
+    bundle = Bundle(
+        conductor, [span, span], [[0, 0], [0.4, 0]], [Spacer(50, [_edge()])]
+    )
+    assert bundle.offsets == offsets
+    assert hash(bundle) is not None
+    for args in (
+        (conductor, (), ()),
+        (conductor, (span, span), offsets[:1]),
+        (conductor, (span, Span(length=90.0, tension=1.0e04)), offsets),
+        (conductor, (span, span), offsets, (Spacer(50.0, (_edge(j=2),)),)),
+        (conductor, (span, span), offsets, (Spacer(100.0, (_edge(),)),)),
+        (conductor, (span, span), ((0.0, 0.0), (math.nan, 0.0))),
+    ):
+        with pytest.raises(ValueError):
+            Bundle(*args)

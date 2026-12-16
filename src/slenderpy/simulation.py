@@ -94,8 +94,8 @@ class Parameters:
         ns: int = 11,
         t0: float = 0.0,
         tf: float = 1.0,
-        dt: float = 0.1,
-        dr: float = 0.1,
+        dt: float = 0.01,
+        dr: float = 0.01,
         los: list | int = 11,
         pp: bool | dict = False,
     ) -> None:
@@ -165,7 +165,7 @@ class Parameters:
     @staticmethod
     def _check_input(ns, t0, tf, dt, dr, los, pp):
         """Check input values and raise an exception if necessary."""
-        if not isinstance(ns, (int, np.integer)):
+        if not isinstance(ns, int):
             raise TypeError("input ns must be an int")
         if ns < 6:
             raise ValueError("input ns must be larger than 5")
@@ -611,64 +611,3 @@ def spectrum(res: Results) -> Results:
     spc.stop_timer()
 
     return spc
-
-
-
-
-def plot_mesh_adaptation(ds_old: np.ndarray, ds_new: np.ndarray, x_center: float, w_nd: float, case_name: str):
-    """
-    Mesh verification: spacer geometry plot
-    """
-    nodes_old = np.concatenate(([0.0], np.cumsum(ds_old)))
-    nodes_new = np.concatenate(([0.0], np.cumsum(ds_new)))
-    
-    fig, ax = plt.subplots(figsize=(12, 3))
-    
-    # Nodes
-    ax.plot(nodes_old, np.ones_like(nodes_old), 'bo-', label='Maillage initial', alpha=0.5, clip_on=False)
-    ax.plot(nodes_new, np.zeros_like(nodes_new), 'ro-', label='Maillage modifié', alpha=0.8, clip_on=False)
-    
-    x_left = x_center - w_nd / 2.0
-    x_right = x_center + w_nd / 2.0
-    
-    # Spacer
-    rect_old = patches.Rectangle((x_left, 0.8), w_nd, 0.4, linewidth=1, edgecolor='g', facecolor='g', alpha=0.2, label='Entretoise (position cible)')
-    rect_new = patches.Rectangle((x_left, -0.2), w_nd, 0.4, linewidth=1, edgecolor='g', facecolor='g', alpha=0.2)
-    ax.add_patch(rect_old)
-    ax.add_patch(rect_new)
-    
-    ax.set_yticks([0, 1])
-    ax.set_yticklabels(['Nouveau ds\n(Adapté)', 'Ancien ds\n(Uniforme)'])
-    ax.set_xlabel("Position adimensionnée 's' le long du câble")
-    ax.set_title(f"Vérification du maillage : {case_name}")
-
-    # Neighbour nodes
-    left_nodes_old = nodes_old[nodes_old < x_left]
-    n_left_old = left_nodes_old[-1] if len(left_nodes_old) > 0 else 0.0
-    
-    left_nodes_new = nodes_new[nodes_new < x_left]
-    n_left_new = left_nodes_new[-1] if len(left_nodes_new) > 0 else 0.0
- 
-    right_nodes_old = nodes_old[nodes_old > x_right]
-    n_right_old = right_nodes_old[0] if len(right_nodes_old) > 0 else 1.0
-    
-    right_nodes_new = nodes_new[nodes_new > x_right]
-    n_right_new = right_nodes_new[0] if len(right_nodes_new) > 0 else 1.0
-    
-
-    x_min_plot = min(n_left_old, n_left_new)
-    x_max_plot = max(n_right_old, n_right_new)
-    
-
-    span = x_max_plot - x_min_plot
-    if span <= 0: 
-        span = w_nd
-        
-    ax.set_xlim(max(0.0, x_min_plot - 0.05 * span), min(1.0, x_max_plot + 0.05 * span))
-    ax.set_ylim(-0.5, 1.5)
-    
-    ax.legend(loc='upper right', fontsize=8)
-    ax.grid(True, axis='x', linestyle='--', alpha=0.5)
-    
-    plt.tight_layout()
-    plt.show()
