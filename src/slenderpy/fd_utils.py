@@ -20,8 +20,6 @@ gives a Newton iteration something to measure its residual against.
 
 import numpy as np
 import scipy as sp
-import scipy.sparse
-from typing import Tuple, Optional
 
 
 def _boundary_rows(order: int) -> list[int]:
@@ -431,72 +429,3 @@ def round_off_floor(pairs) -> float:
     """
     eps = np.finfo(float).eps
     return ROUND_OFF_FACTOR * eps * sum(norm * np.abs(x).max() for norm, x in pairs)
-
-
-
-
-
-
-
-######### BUNDLE ##########
-
-
-# Operators for homogenous Dirichlet boundary conditions
-
-def d2M(ds: np.ndarray) -> scipy.sparse.dia_matrix:
-    """Get finite difference matrix for second-order derivative.
-
-    Compute matrix for finite-difference space second derivative on a general
-    grid with Dirichlet boundary conditions (in this case the boundary condition
-    vector is zero).
-
-    Parameters
-    ----------
-    ds : numpy.ndarray
-        Array of grid steps. If it has a size N the output matrix will have a
-        size of N-1.
-
-    Returns
-    -------
-    scipy.sparse.dia_matrix
-        Derivative matrix.
-    """
-    h1 = ds[:-1]
-    h2 = ds[1:]
-    dinf = +2.0 / (h1 * (h1 + h2))
-    dsup = +2.0 / (h2 * (h1 + h2))
-    diag = -1.0 * (dinf + dsup)
-    return sp.sparse.diags([dinf[1:], diag, dsup[:-1]], [-1, 0, 1])
-
-
-def d1M(ds: np.ndarray) -> scipy.sparse.dia_matrix:
-    """Get finite difference matrix for first-order derivative.
-
-    Compute matrix for finite-difference space first derivative on a general
-    grid with Dirichlet boundary conditions (in this case the boundary condition
-    vector is zero).
-
-    Parameters
-    ----------
-    ds : numpy.ndarray
-        Array of grid steps. If it has a size N the output matrix will have a
-        size of N-1.
-
-    Returns
-    -------
-    scipy.sparse.dia_matrix
-        Derivative matrix.
-    """
-    h1 = ds[:-1]
-    h2 = ds[1:]
-    dinf = -h2 / (h1 * (h1 + h2))
-    dsup = +h1 / (h2 * (h1 + h2))
-    diag = -1.0 * (dinf + dsup)
-    return sp.sparse.diags(
-        [
-            np.concatenate((dinf, [-1.0 / h2[-1]])),
-            np.concatenate(([-1.0 / h1[0]], diag, [+1.0 / h2[-1]])),
-            np.concatenate(([+1.0 / h1[0]], dsup)),
-        ],
-        [-1, 0, 1],
-    )

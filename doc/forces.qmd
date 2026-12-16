@@ -89,6 +89,19 @@ The span vibrates at the frequency of the mode in the solved model; the
 `frequency` given to the force only sets the time scales (period of the
 amplitude measurement, control time constant), so a close estimate is enough.
 
+## Bundles
+
+The [bundle solver](bundle.qmd) calls the force once for all the
+sub-conductors, with arrays of shape `(n_conductors, ns)`.
+[](`~slenderpy.force.wind.WindDrag`) applies to all of them as is;
+[](`slenderpy.force.bundle`) adds:
+
+- [](`~slenderpy.force.bundle.PerConductor`): one force, or `None`, per
+  sub-conductor, e.g. a [](`~slenderpy.force.core.PointExcitation`) on one of
+  them;
+- [](`~slenderpy.force.bundle.WakeDrag`): the drag and lift with the wake of
+  the upstream sub-conductors.
+
 ## Composition
 
 Provided forces add up with `+`:

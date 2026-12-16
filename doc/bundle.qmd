@@ -1,0 +1,123 @@
+---
+title: "Bundle"
+---
+
+A bundle is a set of sub-conductors hung side by side and coupled by spacers.
+Each sub-conductor follows the model of the [cable page](cable.qmd);
+[](`slenderpy.cable.bundle`) solves them together.
+
+## Describing a bundle
+
+```python
+from slenderpy.cable import bundle
+from slenderpy.components import Bundle, Conductor, Spacer, SpacerEdge, Span
+
+conductor = Conductor(mass=1.571, diameter=0.0313, axial_stiffness=3.76e07)
+span = Span(length=400.0, tension=3.7e04)
+edge = SpacerEdge(i=0, j=1, k_n=1.0e04, k_b=1.0e05, mass=5.0)
+twin = Bundle(
+    conductor,
+    spans=(span, span),
+    offsets=((0.0, 0.0), (0.4, 0.0)),
+    spacers=(Spacer(130.0, (edge,)), Spacer(270.0, (edge,))),
+)
+results = bundle.solve(twin, parameters, force=force)   # one Results per conductor
+```
+
+- [](`~slenderpy.components.Bundle`): one conductor type, one span per
+  sub-conductor (same length; tensions and level differences may differ) and the
+  `(y, z)` offset of each support 1.
+- [](`~slenderpy.components.Spacer`): a horizontal position (m), a width along
+  the span and the linked pairs: one for a twin, a cycle for a ring.
+- [](`~slenderpy.components.SpacerEdge`): the link between `i` and `j`.
+
+Positions and widths are physical: they do not have to match the grid.
+
+## The spacer model
+
+With $u_n$, $u_b$ the normal and binormal displacements, and $L$, $R$ the two
+clamps of a spacer of width $w$, an edge acts on
+
+$$
+d = \frac{u_i^L + u_i^R}{2} - \frac{u_j^L + u_j^R}{2}, \qquad
+\theta = \frac{(u_i^R - u_i^L) - (u_j^R - u_j^L)}{w}
+$$
+
+in each direction, with the energy $\frac{k}{2} (d - d_0)^2 + \frac{j}{2}
+\theta^2$ and the dashpot force $-c \, \dot d$. `k_n`, `c_n` and `k_b`, `c_b`
+are the translational terms; `j_b`, about the binormal, acts on the slopes of
+$u_n$ and `j_n`, about the normal, on those of $u_b$. They are in N.m/rad and
+need a width. A cable has no bending stiffness: a couple is only felt as two
+opposite forces at the clamps, so below one cell the couple is spread over the
+cell, and the grid must resolve $w$ for the result to converge.
+
+The displacement at a clamp is interpolated from the two nodes around it, and
+the forces go back to these nodes with the same weights, as for the point
+masses. The actions on the two sub-conductors are then exactly opposite.
+
+**Rest configuration.** By default a spacer is relaxed when the sub-conductors
+hang without spacers. `rest=(y, z)`, the position of `j` relative to `i`, sets
+another one: with different tensions, `rest=(0.4, 0.0)` pulls the two
+sub-conductors to the same level at the spacer.
+
+**Mass.** Half the mass of an edge goes to each of its sub-conductors. It adds
+to the inertia, and its weight is always applied, on top of the catenary of the
+bare conductor, as for the point masses of a single cable.
+
+Limits: the springs are linear, in the triads of the equilibrium, for spacer
+rotations that stay small; the twist of the conductors is not modelled; there is
+no contact, so conductors that meet pass through each other without warning.
+
+## Static shape
+
+[](`~slenderpy.cable.bundle.solve_static`) returns the position of the
+sub-conductors, shape `(n_conductors, 3, ns)`, under a load on top of the
+weight, with the weight and the preload of the spacers. It is the default start
+of the dynamic solver. [](`~slenderpy.cable.bundle.equilibrium`) gives the
+position without spacers, to build other initial conditions.
+
+## Dynamics
+
+[](`~slenderpy.cable.bundle.solve`) has the interface of
+[](`~slenderpy.cable.dynamic.solve`), with a leading axis for the
+sub-conductors, and uses its energy-conserving scheme
+(`implicit_strain=True`) only. With the strains $e_i$ and the spacers taken at
+the middle of the step, each step is a nonlinear system for the new
+velocities, solved by Newton. Its tangent is
+
+$$
+T + U V^\top
+$$
+
+with $T$ one tridiagonal matrix per sub-conductor and component, and one column
+of $U$ and $V$ per strain and per spacer direction. The Woodbury formula
+reduces it to tridiagonal solves and one small dense system. Stiff spacers do
+not limit the time step.
+
+What is checked in `test/test_cable-bundle.py`:
+
+- without spacers, each sub-conductor matches the single-cable solver;
+- static deflections with a spring and a rotational spring, and the
+  out-of-phase frequency with a spring at mid-span, against the taut-string
+  closed forms; for the latter $\tan(\beta L / 2) = -H \beta / k$;
+- without damping the energy, springs included, is conserved up to the Newton
+  tolerance, with different tensions and time steps of 2 and 20 ms;
+- second order in time.
+
+## Wake of the upstream conductor
+
+[](`~slenderpy.force.bundle.WakeDrag`) gives each sub-conductor drag and lift
+coefficients from its position in the wake of the closest one upstream, in the
+directions of the wind. Out of any wake it is the drag of a cylinder with a
+constant coefficient, 1.2 by default, the value the three models reach at the
+edge of the wake:
+
+| `model` | source | distance along the wind, in diameters |
+|---------|--------|------|
+| `"price"` | Price (1975), polynomials of the Snegovskiy thesis (2010) | held to [4, 20] |
+| `"wu2018"` | fit on the results of [Wu et al. (2018)](https://doi.org/10.1098/rsos.180011) | held to [4, 20] |
+| `"diana"` | Diana (1972) | held to at least 4 |
+
+The lift pulls a conductor to the axis of the wake. The wake is quasi-steady: it
+follows the positions without delay. See the [twin bundle
+example](examples/cable_bundle.qmd).
